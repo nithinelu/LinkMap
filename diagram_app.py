@@ -15,6 +15,7 @@ from tkinter import ttk, filedialog, messagebox, simpledialog, colorchooser
 
 import diagram_model as dm
 import render
+import theme
 from stencils import STENCILS, CATEGORIES
 
 APP_NAME = "Network Diagram Designer"
@@ -24,7 +25,7 @@ ICON_DIR = os.path.join(HERE, "icons")
 SETTINGS_DIR = os.path.join(os.environ.get("APPDATA", HERE), APP_NAME)
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
 GRID = 10
-SEL = "#2a7de1"
+SEL = "#1a6fd1"
 UNDO_LIMIT = 80
 CUSTOM = "Custom icons"
 TEXT_INPUTS = (tk.Entry, tk.Text, tk.Spinbox, ttk.Entry, ttk.Spinbox, ttk.Combobox)
@@ -105,16 +106,15 @@ class App:
         else:
             root.after(50, self.redraw_all)
         self.rebuild_page_tabs()
+        self.refresh_props()
         self.update_title()
         self.set_status("Drag devices from the left onto the page.  Ctrl+3 = connector tool, "
                         "middle-drag = pan, Ctrl+wheel = zoom.")
 
     # ================================================================= UI build
     def _styles(self):
-        st = ttk.Style()
-        st.configure("Head.TLabel", font=("Segoe UI", 9, "bold"), foreground="#34495e")
-        st.configure("PanelHead.TLabel", font=("Segoe UI", 10, "bold"), foreground="#1b2f45")
-        st.configure("Small.TLabel", font=("Segoe UI", 8), foreground="#555555")
+        theme.apply(self.root)
+        self.icon_font = theme.icon_font()
 
     def _cmd(self, fn):
         """Wrap a command so pending property edits are applied first."""
@@ -208,84 +208,132 @@ class App:
         self.root.config(menu=m)
 
     def _build_toolbar(self):
-        bar = ttk.Frame(self.root, padding=(6, 4))
-        bar.pack(side="top", fill="x")
+        T = theme
         C = self._cmd
+        # --- title band
+        head = tk.Frame(self.root, bg=T.HEADER, height=38)
+        head.pack(side="top", fill="x")
+        head.pack_propagate(False)
+        try:
+            from PIL import Image, ImageTk
+            im = Image.open(os.path.join(HERE, "app.ico"))
+            im = im.convert("RGBA").resize((22, 22), Image.LANCZOS)
+            self._logo = ImageTk.PhotoImage(im)
+            tk.Label(head, image=self._logo, bg=T.HEADER).pack(side="left", padx=(12, 8))
+        except Exception:
+            pass
+        tk.Label(head, text=APP_NAME, bg=T.HEADER, fg=T.HEADER_TEXT,
+                 font=(T.UI_SEMI, 11)).pack(side="left")
+        self.head_file = tk.Label(head, text="", bg=T.HEADER, fg=T.HEADER_MUTED, font=(T.UI, 10))
+        self.head_file.pack(side="left", padx=(10, 0))
+        hb = tk.Label(head, text=T.G["help"], font=(self.icon_font, 13), bg=T.HEADER, fg=T.HEADER_MUTED,
+                      cursor="hand2")
+        hb.pack(side="right", padx=14)
+        hb.bind("<Button-1>", lambda e: self.show_help())
+        hb.bind("<Enter>", lambda e: hb.configure(fg="#ffffff"))
+        hb.bind("<Leave>", lambda e: hb.configure(fg=T.HEADER_MUTED))
+        T.Tooltip(hb, "How to use / shortcuts")
 
-        def btn(text, cmd, tip=None):
-            b = ttk.Button(bar, text=text, command=cmd, width=len(text) + 2 if len(text) > 2 else 3)
-            b.pack(side="left", padx=1)
-            if tip:
-                self._tooltip(b, tip)
-            return b
+        # --- ribbon
+        rib = tk.Frame(self.root, bg=T.SURFACE)
+        rib.pack(side="top", fill="x")
+        tk.Frame(self.root, bg=T.BORDER, height=1).pack(side="top", fill="x")
+        B = T.IconButton
+        g = T.ribbon_group(rib, "File")
+        for glyph, text, cmd, tip in ((T.G["new"], "New", self.new_file, "New diagram (Ctrl+N)"),
+                                      (T.G["open"], "Open", self.open_dialog, "Open a diagram (Ctrl+O)"),
+                                      (T.G["save"], "Save", self.save, "Save (Ctrl+S)")):
+            B(g, glyph, text, C(cmd), tip).pack(side="left", pady=(4, 0))
+        g = T.ribbon_group(rib, "Edit")
+        for glyph, text, cmd, tip in ((T.G["undo"], "Undo", self.undo, "Undo (Ctrl+Z)"),
+                                      (T.G["redo"], "Redo", self.redo, "Redo (Ctrl+Y)"),
+                                      (T.G["copy"], "Duplicate", self.duplicate, "Duplicate selection (Ctrl+D)"),
+                                      (T.G["delete"], "Delete", self.delete_selected, "Delete selection (Del)")):
+            B(g, glyph, text, C(cmd), tip).pack(side="left", pady=(4, 0))
+        g = T.ribbon_group(rib, "Tools")
+        B(g, T.G["pointer"], "Pointer", None, "Select, move and resize (Ctrl+1)",
+          variable=self.tool, value="select").pack(side="left", pady=(4, 0))
+        B(g, T.G["link"], "Connector", None, "Drag from one shape to another to link them (Ctrl+3)",
+          variable=self.tool, value="connect").pack(side="left", pady=(4, 0))
+        seg = tk.Frame(g, bg=T.SURFACE)
+        seg.pack(side="left", padx=(6, 2), pady=(6, 0))
+        B(seg, "╱", "Straight", None, "New connectors are straight lines", self.conn_style,
+          "straight", small=True).pack(side="top", fill="x")
+        B(seg, "┐", "Right-angle", None, "New connectors bend at right angles", self.conn_style,
+          "orthogonal", small=True).pack(side="top", fill="x")
+        g = T.ribbon_group(rib, "Arrange")
+        B(g, T.G["front"], "Front", C(self.bring_front), "Bring to front (Ctrl+Shift+F)").pack(side="left", pady=(4, 0))
+        B(g, T.G["back"], "Back", C(self.send_back), "Send to back (Ctrl+Shift+B)").pack(side="left", pady=(4, 0))
+        B(g, T.G["align"], "Align", lambda: self._align_menu(), "Align and distribute shapes"
+          ).pack(side="left", pady=(4, 0))
+        g = T.ribbon_group(rib, "Share")
+        for glyph, text, cmd, tip in ((T.G["photo"], "PNG", self.export_png, "Export this page as a PNG image"),
+                                      (T.G["copy"], "Copy image", self.copy_image,
+                                       "Copy this page to the clipboard (paste into Word / PowerPoint / Outlook)"),
+                                      (T.G["page"], "PDF", self.export_pdf, "Export all pages to one PDF"),
+                                      (T.G["excel"], "Inventory", self.export_inventory,
+                                       "Export devices and links to Excel")):
+            B(g, glyph, text, C(cmd), tip).pack(side="left", pady=(4, 0))
 
-        def sep():
-            ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=6)
-
-        btn("New", C(self.new_file), "New diagram (Ctrl+N)")
-        btn("Open", C(self.open_dialog), "Open (Ctrl+O)")
-        btn("Save", C(self.save), "Save (Ctrl+S)")
-        sep()
-        btn("\u21b6", C(self.undo), "Undo (Ctrl+Z)")
-        btn("\u21b7", C(self.redo), "Redo (Ctrl+Y)")
-        sep()
-        r1 = ttk.Radiobutton(bar, text="\u2196 Pointer", variable=self.tool, value="select", style="Toolbutton")
-        r1.pack(side="left", padx=1)
-        self._tooltip(r1, "Select / move / resize (Ctrl+1)")
-        r2 = ttk.Radiobutton(bar, text="\u2571 Connector", variable=self.tool, value="connect", style="Toolbutton")
-        r2.pack(side="left", padx=1)
-        self._tooltip(r2, "Drag from one shape to another to link them (Ctrl+3)")
-        cb = ttk.Combobox(bar, width=11, state="readonly", values=("straight", "orthogonal"),
-                          textvariable=self.conn_style)
-        cb.pack(side="left", padx=(4, 1))
-        self._tooltip(cb, "Routing for new connectors")
-        sep()
-        btn("Delete", C(self.delete_selected), "Delete selection (Del)")
-        btn("Front", C(self.bring_front), "Bring to front")
-        btn("Back", C(self.send_back), "Send to back")
-        sep()
-        btn("\u2212", lambda: self.set_zoom(self.zoom / 1.25), "Zoom out (Ctrl+-)")
-        ttk.Label(bar, textvariable=self.zoom_text, width=6, anchor="center").pack(side="left")
-        btn("+", lambda: self.set_zoom(self.zoom * 1.25), "Zoom in (Ctrl++)")
-        btn("Fit", self.fit, "Fit diagram to window")
-        sep()
-        btn("Export PNG", C(self.export_png), "Export this page as a PNG image")
-        btn("Copy image", C(self.copy_image), "Copy this page to the clipboard (paste into Word/PPT/Outlook)")
-        btn("Inventory", C(self.export_inventory), "Export devices and links to Excel")
+    def _align_menu(self):
+        C = self._cmd
+        m = tk.Menu(self.root, tearoff=0)
+        for label, how in (("Align left", "left"), ("Align centre", "hcenter"), ("Align right", "right"),
+                           ("Align top", "top"), ("Align middle", "vcenter"), ("Align bottom", "bottom")):
+            m.add_command(label=label, command=C(lambda h=how: self.align(h)))
+        m.add_separator()
+        m.add_command(label="Distribute horizontally", command=C(lambda: self.distribute("h")))
+        m.add_command(label="Distribute vertically", command=C(lambda: self.distribute("v")))
+        m.add_command(label="Make same size", command=C(self.same_size))
+        x, y = self.root.winfo_pointerxy()
+        m.tk_popup(x, y)
 
     def _build_body(self):
+        T = theme
         body = ttk.PanedWindow(self.root, orient="horizontal")
         body.pack(side="top", fill="both", expand=True)
 
         # palette
-        pal = ttk.Frame(body, width=230)
+        pal = tk.Frame(body, bg=T.SURFACE, width=236)
         body.add(pal, weight=0)
-        top = ttk.Frame(pal, padding=(6, 6, 6, 2))
-        top.pack(fill="x")
-        ttk.Label(top, text="Shapes", style="PanelHead.TLabel").pack(anchor="w")
+        top = tk.Frame(pal, bg=T.SURFACE)
+        top.pack(fill="x", padx=10, pady=(10, 6))
+        hrow = tk.Frame(top, bg=T.SURFACE)
+        hrow.pack(fill="x")
+        tk.Label(hrow, text=T.G["shapes"], font=(self.icon_font, 12), bg=T.SURFACE, fg=T.ACCENT).pack(side="left")
+        tk.Label(hrow, text="Shapes", font=(T.UI_SEMI, 12), bg=T.SURFACE, fg=T.TEXT).pack(side="left", padx=6)
+        box = tk.Frame(top, bg=T.SURFACE, highlightthickness=1, highlightbackground=T.BORDER,
+                       highlightcolor=T.ACCENT)
+        box.pack(fill="x", pady=(8, 0))
+        tk.Label(box, text=T.G["search"], font=(self.icon_font, 10), bg=T.SURFACE, fg=T.MUTED).pack(side="left",
+                                                                                                    padx=(7, 2))
         self.pal_search = tk.StringVar()
-        ent = ttk.Entry(top, textvariable=self.pal_search)
-        ent.pack(fill="x", pady=(3, 0))
-        self._placeholder(ent, self.pal_search, "Search shapes...")
+        ent = tk.Entry(box, textvariable=self.pal_search, relief="flat", bd=0, bg=T.SURFACE, fg=T.TEXT,
+                       font=(T.UI, 9), insertbackground=T.TEXT)
+        ent.pack(side="left", fill="x", expand=True, ipady=5)
+        ent.bind("<FocusIn>", lambda e: box.configure(highlightbackground=T.ACCENT), add="+")
+        ent.bind("<FocusOut>", lambda e: box.configure(highlightbackground=T.BORDER), add="+")
+        self._placeholder(ent, self.pal_search, "Search shapes and icons")
         self.pal_search.trace_add("write", lambda *a: self.fill_palette())
-        wrap = ttk.Frame(pal)
+        tk.Frame(pal, bg=T.BORDER, height=1).pack(fill="x")
+        wrap = tk.Frame(pal, bg=T.BG)
         wrap.pack(fill="both", expand=True)
-        self.pal_canvas = tk.Canvas(wrap, width=222, highlightthickness=0, bg="#f6f8fa")
+        self.pal_canvas = tk.Canvas(wrap, width=226, highlightthickness=0, bg=T.BG)
         sb = ttk.Scrollbar(wrap, orient="vertical", command=self.pal_canvas.yview)
         self.pal_canvas.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
         self.pal_canvas.pack(side="left", fill="both", expand=True)
-        self.pal_inner = tk.Frame(self.pal_canvas, bg="#f6f8fa")
+        self.pal_inner = tk.Frame(self.pal_canvas, bg=T.BG)
         self.pal_canvas.create_window(0, 0, window=self.pal_inner, anchor="nw")
         self.pal_inner.bind("<Configure>", lambda e: self.pal_canvas.configure(
             scrollregion=self.pal_canvas.bbox("all")))
 
         # drawing area
-        mid = ttk.Frame(body)
+        mid = tk.Frame(body, bg=T.DESK)
         body.add(mid, weight=1)
-        cv_wrap = ttk.Frame(mid)
+        cv_wrap = tk.Frame(mid, bg=T.DESK)
         cv_wrap.pack(fill="both", expand=True)
-        self.canvas = tk.Canvas(cv_wrap, bg="#ffffff", highlightthickness=0,
+        self.canvas = tk.Canvas(cv_wrap, bg=T.DESK, highlightthickness=0,
                                 xscrollincrement=20, yscrollincrement=20)
         hs = ttk.Scrollbar(cv_wrap, orient="horizontal", command=self.canvas.xview)
         vs = ttk.Scrollbar(cv_wrap, orient="vertical", command=self.canvas.yview)
@@ -295,13 +343,43 @@ class App:
         hs.grid(row=1, column=0, sticky="ew")
         cv_wrap.rowconfigure(0, weight=1)
         cv_wrap.columnconfigure(0, weight=1)
-        self.page_bar = tk.Frame(mid, bg="#e9edf2")
+
+        # page tabs + status bar
+        tk.Frame(mid, bg=T.BORDER, height=1).pack(fill="x")
+        self.page_bar = tk.Frame(mid, bg=T.BG)
         self.page_bar.pack(fill="x")
-        sbar = ttk.Frame(mid, padding=(6, 2))
+        tk.Frame(mid, bg=T.BORDER, height=1).pack(fill="x")
+        sbar = tk.Frame(mid, bg=T.SURFACE)
         sbar.pack(fill="x")
-        ttk.Label(sbar, textvariable=self.status, style="Small.TLabel").pack(side="left")
-        ttk.Label(sbar, textvariable=self.pos_text, style="Small.TLabel", width=18,
-                  anchor="e").pack(side="right")
+        tk.Label(sbar, text=T.G["info"], font=(self.icon_font, 9), bg=T.SURFACE, fg=T.ACCENT).pack(
+            side="left", padx=(10, 4), pady=4)
+        tk.Label(sbar, textvariable=self.status, bg=T.SURFACE, fg=T.MUTED, font=(T.UI, 8)).pack(side="left")
+        zf = tk.Frame(sbar, bg=T.SURFACE)
+        zf.pack(side="right", padx=(0, 10))
+
+        def zbtn(glyph, cmd, tip):
+            b = tk.Label(zf, text=glyph, font=(self.icon_font, 10), bg=T.SURFACE, fg=T.ICON, cursor="hand2",
+                         padx=4)
+            b.bind("<Button-1>", lambda e: cmd())
+            b.bind("<Enter>", lambda e: b.configure(fg=T.ACCENT))
+            b.bind("<Leave>", lambda e: b.configure(fg=T.ICON))
+            T.Tooltip(b, tip)
+            return b
+        zbtn(T.G["fit"], self.fit, "Fit the diagram to the window (Ctrl+Shift+W)").pack(side="right", padx=(6, 0))
+        tk.Label(zf, textvariable=self.zoom_text, width=5, bg=T.SURFACE, fg=T.TEXT,
+                 font=(T.UI, 8)).pack(side="right")
+        zbtn(T.G["zoom_in"], lambda: self.set_zoom(self.zoom * 1.25), "Zoom in (Ctrl++)").pack(side="right")
+        self.zoom_scale = tk.Canvas(zf, width=120, height=18, bg=T.SURFACE, highlightthickness=0,
+                                    cursor="hand2")
+        self.zoom_scale.pack(side="right", padx=2)
+        self.zoom_scale.bind("<Button-1>", self._zoom_slider)
+        self.zoom_scale.bind("<B1-Motion>", self._zoom_slider)
+        self.zoom_scale.bind("<ButtonRelease-1>", lambda e: self._paint_zoom_slider())
+        T.Tooltip(self.zoom_scale, "Zoom (10% - 500%)")
+        zbtn(T.G["zoom_out"], lambda: self.set_zoom(self.zoom / 1.25), "Zoom out (Ctrl+-)").pack(side="right")
+        tk.Frame(sbar, bg=T.BORDER, width=1).pack(side="right", fill="y", pady=4, padx=8)
+        tk.Label(sbar, textvariable=self.pos_text, bg=T.SURFACE, fg=T.MUTED, font=(T.UI, 8), width=16,
+                 anchor="e").pack(side="right")
 
         c = self.canvas
         c.bind("<ButtonPress-1>", self.on_press)
@@ -313,25 +391,51 @@ class App:
         c.bind("<B2-Motion>", lambda e: c.scan_dragto(e.x, e.y, gain=1))
         c.bind("<ButtonRelease-2>", lambda e: c.config(cursor=self._cursor()))
         c.bind("<Motion>", self.on_motion)
+        c.bind("<Leave>", lambda e: c.delete("hover"))
         self.root.bind_all("<MouseWheel>", self.on_wheel)
 
         # properties
-        self.props = ttk.Frame(body, width=280, padding=(8, 6))
+        self.props = tk.Frame(body, bg=T.BG, width=290)
         body.add(self.props, weight=0)
         self._build_props()
 
         def place_sashes(_=None):
             W = body.winfo_width()
             if W > 900:
-                body.sashpos(0, 235)
+                body.sashpos(0, 238)
                 body.sashpos(1, W - 300)
                 body.unbind("<Configure>")
         body.bind("<Configure>", place_sashes)
 
+    ZOOM_LO, ZOOM_HI = -1.0, math.log10(5)
+
+    def _zoom_slider(self, e):
+        """Click or drag on the zoom slider (log scale 10% .. 500%, 100% in the middle-ish)."""
+        w = self.zoom_scale.winfo_width() - 14
+        t = max(0.0, min(1.0, (e.x - 7) / w))
+        z = 10 ** (self.ZOOM_LO + t * (self.ZOOM_HI - self.ZOOM_LO))
+        if abs(z - 1) < 0.06:
+            z = 1.0       # snap to 100%
+        if abs(z - self.zoom) / self.zoom > 0.01:
+            self.set_zoom(z)
+
+    def _paint_zoom_slider(self):
+        c = self.zoom_scale
+        c.delete("all")
+        w = int(c.cget("width"))
+        x0, x1, y = 7, w - 7, 9
+        t = (math.log10(self.zoom) - self.ZOOM_LO) / (self.ZOOM_HI - self.ZOOM_LO)
+        kx = x0 + max(0.0, min(1.0, t)) * (x1 - x0)
+        mid = x0 + (0 - self.ZOOM_LO) / (self.ZOOM_HI - self.ZOOM_LO) * (x1 - x0)
+        c.create_line(x0, y, x1, y, fill="#d5dce5", width=3, capstyle="round")
+        c.create_line(x0, y, kx, y, fill=theme.ACCENT, width=3, capstyle="round")
+        c.create_line(mid, y - 4, mid, y + 4, fill="#aab5c3")
+        c.create_oval(kx - 6, y - 6, kx + 6, y + 6, fill="#ffffff", outline=theme.ACCENT, width=2)
+
     def _placeholder(self, entry, var, text):
         def show(*_):
             if not var.get():
-                entry.configure(foreground="#999999")
+                entry.configure(foreground="#9aa6b4")
                 var.set(text)
                 entry._ph = True
 
@@ -339,129 +443,140 @@ class App:
             if getattr(entry, "_ph", False):
                 entry._ph = False
                 var.set("")
-                entry.configure(foreground="#000000")
-        entry.bind("<FocusIn>", hide)
-        entry.bind("<FocusOut>", show)
+                entry.configure(foreground=theme.TEXT)
+        entry.bind("<FocusIn>", hide, add="+")
+        entry.bind("<FocusOut>", show, add="+")
+        entry._ph_text = text
         show()
 
     def _tooltip(self, widget, text):
-        tip = {}
-
-        def enter(_):
-            tip["after"] = widget.after(600, show)
-
-        def show():
-            t = tk.Toplevel(widget)
-            t.wm_overrideredirect(True)
-            t.wm_geometry("+%d+%d" % (widget.winfo_rootx() + 4, widget.winfo_rooty() + widget.winfo_height() + 4))
-            tk.Label(t, text=text, bg="#ffffe1", relief="solid", bd=1, font=("Segoe UI", 8),
-                     padx=4, pady=2).pack()
-            tip["win"] = t
-
-        def leave(_):
-            if "after" in tip:
-                widget.after_cancel(tip.pop("after"))
-            if "win" in tip:
-                tip.pop("win").destroy()
-        widget.bind("<Enter>", enter, add="+")
-        widget.bind("<Leave>", leave, add="+")
-        widget.bind("<ButtonPress>", leave, add="+")
+        theme.Tooltip(widget, text)
 
     # ---------------------------------------------------------------- properties panel
     def _build_props(self):
+        T = theme
         P = self.props
-        self.prop_title = ttk.Label(P, text="Properties", style="PanelHead.TLabel")
-        self.prop_title.pack(anchor="w")
-        self.prop_hint = ttk.Label(P, text="Select a shape or connector.", style="Small.TLabel",
-                                   wraplength=260, justify="left")
-        self.prop_hint.pack(anchor="w", pady=(2, 6))
+        head = tk.Frame(P, bg=T.SURFACE)
+        head.pack(fill="x")
+        tk.Frame(P, bg=T.BORDER, height=1).pack(fill="x")
+        hrow = tk.Frame(head, bg=T.SURFACE)
+        hrow.pack(fill="x", padx=12, pady=(10, 0))
+        self.prop_icon = tk.Label(hrow, text=T.G["edit"], font=(self.icon_font, 12), bg=T.SURFACE, fg=T.ACCENT)
+        self.prop_icon.pack(side="left")
+        self.prop_title = tk.Label(hrow, text="Properties", font=(T.UI_SEMI, 12), bg=T.SURFACE, fg=T.TEXT)
+        self.prop_title.pack(side="left", padx=6)
+        self.prop_hint = tk.Label(head, text="Select a shape or connector.", font=(T.UI, 8), bg=T.SURFACE,
+                                  fg=T.MUTED, wraplength=262, justify="left", anchor="w")
+        self.prop_hint.pack(fill="x", padx=12, pady=(2, 10))
+        content = tk.Frame(P, bg=T.BG)
+        content.pack(fill="both", expand=True, padx=10, pady=10)
         self.vars = {}
         self.colors = {}
         self.color_btns = {}
 
-        # --- shape frame
-        sf = self.shape_frame = ttk.Frame(P)
-        r = 0
+        def lab(frame, text, r):
+            tk.Label(frame, text=text, bg=T.SURFACE, fg=T.MUTED, font=(T.UI, 8), anchor="w").grid(
+                row=r, column=0, sticky="nw", pady=3, padx=(0, 8))
 
-        def row(label, widget, frame=sf):
-            nonlocal r
-            ttk.Label(frame, text=label).grid(row=r, column=0, sticky="nw", pady=2, padx=(0, 6))
-            widget.grid(row=r, column=1, sticky="ew", pady=2)
-            r += 1
+        def row(frame, r, label, widget):
+            lab(frame, label, r)
+            widget.grid(row=r, column=1, sticky="ew", pady=3)
             return widget
 
-        sf.columnconfigure(1, weight=1)
+        # --- empty state
+        ef = self.empty_frame = tk.Frame(content, bg=T.BG)
+        tk.Label(ef, text=T.G["touch"], font=(self.icon_font, 30), bg=T.BG, fg="#b7c3d1").pack(pady=(30, 6))
+        tk.Label(ef, text="Nothing selected", font=(T.UI_SEMI, 11), bg=T.BG, fg=T.TEXT).pack()
+        self.empty_text = tk.Label(ef, text="Click a device or link to see its details here.",
+                                   font=(T.UI, 9), bg=T.BG, fg=T.MUTED, wraplength=240)
+        self.empty_text.pack(pady=(2, 18))
+        tips = T.card(ef, "Quick tips")
+        for i, (k, d) in enumerate((("Drag", "a shape from the left onto the page"),
+                                    ("Ctrl+3", "connector tool, drag between devices"),
+                                    ("Double-click", "rename a device or link"),
+                                    ("Ctrl+wheel", "zoom;  middle-drag to pan"),
+                                    ("Ctrl+D", "duplicate;  arrows nudge"))):
+            tk.Label(tips, text=k, bg=T.ACCENT_SOFT, fg=T.ACCENT_DARK, font=(T.UI_SEMI, 8), padx=5).grid(
+                row=i, column=0, sticky="w", pady=2)
+            tk.Label(tips, text=d, bg=T.SURFACE, fg=T.TEXT, font=(T.UI, 8), anchor="w", wraplength=150,
+                     justify="left").grid(row=i, column=1, sticky="w", padx=(6, 0), pady=2)
+
+        # --- shape panel
+        sf = self.shape_frame = tk.Frame(content, bg=T.BG)
+        d = T.card(sf, "Details")
         self.vars["kind"] = tk.StringVar()
-        self.kind_cb = row("Type", ttk.Combobox(sf, textvariable=self.vars["kind"], state="readonly",
-                                                values=[STENCILS[k]["name"] for k in STENCILS]))
+        self.kind_cb = row(d, 0, "Type", ttk.Combobox(d, textvariable=self.vars["kind"], state="readonly",
+                                                      values=[STENCILS[k]["name"] for k in STENCILS]))
         self.kind_cb.bind("<<ComboboxSelected>>", lambda e: self.commit_props())
-        self.label_txt = row("Label", self._text(sf, 2))
-        for key, lab in (("ip", "IP address"), ("model", "Model"), ("serial", "Serial no."),
-                         ("location", "Location")):
+        self.label_txt = row(d, 1, "Label", self._text(d, 2))
+        for i, (key, text) in enumerate((("ip", "IP address"), ("model", "Model"), ("serial", "Serial no."),
+                                         ("location", "Location")), start=2):
             self.vars[key] = tk.StringVar()
-            self._entry_commit(row(lab, ttk.Entry(sf, textvariable=self.vars[key])))
-        self.notes_txt = row("Notes", self._text(sf, 3))
+            self._entry_commit(row(d, i, text, ttk.Entry(d, textvariable=self.vars[key])))
+        self.notes_txt = row(d, 6, "Notes", self._text(d, 3))
         self.vars["show_ip"] = tk.BooleanVar()
-        row("", ttk.Checkbutton(sf, text="Show IP under label", variable=self.vars["show_ip"],
-                                command=self.commit_props))
-        ttk.Separator(sf).grid(row=r, column=0, columnspan=2, sticky="ew", pady=6)
-        r += 1
-        crow = ttk.Frame(sf)
-        for key, lab in (("fill", "Fill"), ("line", "Line"), ("text_color", "Text")):
-            ttk.Label(crow, text=lab).pack(side="left")
-            self.color_btns[key] = self._color_button(crow, key)
-            self.color_btns[key].pack(side="left", padx=(2, 8))
-        row("Colours", crow)
-        frow = ttk.Frame(sf)
+        row(d, 7, "", ttk.Checkbutton(d, text="Show IP under the label", variable=self.vars["show_ip"],
+                                      command=self.commit_props))
+
+        a = T.card(sf, "Appearance")
+        crow = tk.Frame(a, bg=T.SURFACE)
+        for key, text in (("fill", "Fill"), ("line", "Line"), ("text_color", "Text")):
+            self.color_btns[key] = self._color_button(crow, key, text)
+            self.color_btns[key].master.pack(side="left", padx=(0, 10))
+        row(a, 0, "Colours", crow)
+        frow = tk.Frame(a, bg=T.SURFACE)
         self.vars["font"] = tk.StringVar()
         self._entry_commit(self._spin(frow, self.vars["font"], 6, 48)).pack(side="left")
         self.vars["bold"] = tk.BooleanVar()
         ttk.Checkbutton(frow, text="Bold", variable=self.vars["bold"],
-                        command=self.commit_props).pack(side="left", padx=8)
-        row("Font size", frow)
+                        command=self.commit_props).pack(side="left", padx=10)
+        row(a, 1, "Font size", frow)
         self.vars["lw"] = tk.StringVar()
-        row("Line width", self._entry_commit(self._spin(sf, self.vars["lw"], 0, 8, 0.5)))
-        grow = ttk.Frame(sf)
-        for key in ("x", "y", "w", "h"):
-            ttk.Label(grow, text=key.upper()).pack(side="left")
-            self.vars[key] = tk.StringVar()
-            self._entry_commit(ttk.Entry(grow, textvariable=self.vars[key], width=5)).pack(side="left", padx=(1, 4))
-        row("Position", grow)
+        row(a, 2, "Line width", self._entry_commit(self._spin(a, self.vars["lw"], 0, 8, 0.5)))
 
-        # --- connector frame
-        cf = self.conn_frame = ttk.Frame(P)
-        cf.columnconfigure(1, weight=1)
-        r = 0
-        for key, lab in (("c_label", "Label"), ("src_label", "From port"), ("dst_label", "To port")):
+        p = T.card(sf, "Position and size")
+        grow = tk.Frame(p, bg=T.SURFACE)
+        grow.grid(row=0, column=0, columnspan=2, sticky="ew")
+        for i, key in enumerate(("x", "y", "w", "h")):
+            tk.Label(grow, text=key.upper(), bg=T.SURFACE, fg=T.MUTED, font=(T.UI_SEMI, 8)).grid(
+                row=0, column=i, sticky="w", padx=(0 if i == 0 else 6, 0))
             self.vars[key] = tk.StringVar()
-            self._entry_commit(row(lab, ttk.Entry(cf, textvariable=self.vars[key]), cf))
-        self.conn_ends = ttk.Label(cf, text="", style="Small.TLabel", wraplength=180, justify="left")
-        row("", self.conn_ends, cf)
-        for key, lab, values in (("style", "Routing", ("straight", "orthogonal")),
-                                 ("dash", "Pattern", tuple(render.DASHES)),
-                                 ("arrow", "Arrows", ("none", "end", "start", "both"))):
+            self._entry_commit(ttk.Entry(grow, textvariable=self.vars[key], width=6)).grid(
+                row=1, column=i, sticky="ew", padx=(0 if i == 0 else 6, 0))
+            grow.columnconfigure(i, weight=1)
+
+        # --- connector panel
+        cf = self.conn_frame = tk.Frame(content, bg=T.BG)
+        d = T.card(cf, "Link")
+        self.conn_ends = tk.Label(d, text="", bg=T.ACCENT_SOFT, fg=T.ACCENT_DARK, font=(T.UI_SEMI, 8),
+                                  anchor="w", padx=6, pady=3, wraplength=240, justify="left")
+        self.conn_ends.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        for i, (key, text) in enumerate((("c_label", "Label"), ("src_label", "From port"),
+                                         ("dst_label", "To port")), start=1):
             self.vars[key] = tk.StringVar()
-            w = row(lab, ttk.Combobox(cf, textvariable=self.vars[key], state="readonly", values=values), cf)
+            self._entry_commit(row(d, i, text, ttk.Entry(d, textvariable=self.vars[key])))
+        a = T.card(cf, "Line style")
+        for i, (key, text, values) in enumerate((("style", "Routing", ("straight", "orthogonal")),
+                                                 ("dash", "Pattern", tuple(render.DASHES)),
+                                                 ("arrow", "Arrows", ("none", "end", "start", "both")))):
+            self.vars[key] = tk.StringVar()
+            w = row(a, i, text, ttk.Combobox(a, textvariable=self.vars[key], state="readonly", values=values))
             w.bind("<<ComboboxSelected>>", lambda e: self.commit_props())
-        crow2 = ttk.Frame(cf)
-        ttk.Label(crow2, text="Line").pack(side="left")
-        self.color_btns["color"] = self._color_button(crow2, "color")
-        self.color_btns["color"].pack(side="left", padx=(2, 8))
-        ttk.Label(crow2, text="Text").pack(side="left")
-        self.color_btns["c_text_color"] = self._color_button(crow2, "c_text_color")
-        self.color_btns["c_text_color"].pack(side="left", padx=2)
-        row("Colours", crow2, cf)
+        crow2 = tk.Frame(a, bg=T.SURFACE)
+        for key, text in (("color", "Line"), ("c_text_color", "Text")):
+            self.color_btns[key] = self._color_button(crow2, key, text)
+            self.color_btns[key].master.pack(side="left", padx=(0, 10))
+        row(a, 3, "Colours", crow2)
         self.vars["width"] = tk.StringVar()
-        row("Width", self._entry_commit(self._spin(cf, self.vars["width"], 0.5, 10, 0.5)), cf)
+        row(a, 4, "Width", self._entry_commit(self._spin(a, self.vars["width"], 0.5, 10, 0.5)))
         self.vars["c_font"] = tk.StringVar()
-        row("Font size", self._entry_commit(self._spin(cf, self.vars["c_font"], 6, 36)), cf)
-        bt = ttk.Frame(cf)
-        ttk.Button(bt, text="Reverse direction", command=self._cmd(self.reverse_conns)).pack(side="left")
-        row("", bt, cf)
+        row(a, 5, "Font size", self._entry_commit(self._spin(a, self.vars["c_font"], 6, 36)))
+        ttk.Button(cf, text="⇄  Reverse direction", command=self._cmd(self.reverse_conns)).pack(anchor="w")
 
     def _text(self, parent, height):
-        t = tk.Text(parent, height=height, width=24, wrap="word", font=("Segoe UI", 9),
-                    relief="solid", bd=1, highlightthickness=0, undo=True)
+        t = tk.Text(parent, height=height, width=24, wrap="word", font=(theme.UI, 9), relief="flat", bd=0,
+                    highlightthickness=1, highlightbackground=theme.BORDER, highlightcolor=theme.ACCENT,
+                    padx=5, pady=3, undo=True, fg=theme.TEXT, insertbackground=theme.TEXT)
         t.bind("<FocusOut>", lambda e: self.commit_props())
         return t
 
@@ -474,10 +589,20 @@ class App:
         w.bind("<FocusOut>", lambda e: self.commit_props())
         return w
 
-    def _color_button(self, parent, key):
-        b = tk.Button(parent, width=2, relief="solid", bd=1, bg="#ffffff",
-                      command=lambda: self._pick_color(key))
-        return b
+    def _color_button(self, parent, key, text=""):
+        """Colour swatch with a caption; returns the swatch (its .master is the holder frame)."""
+        holder = tk.Frame(parent, bg=theme.SURFACE, cursor="hand2")
+        sw = tk.Label(holder, width=2, bg="#ffffff", highlightthickness=1,
+                      highlightbackground="#b9c6d6", cursor="hand2")
+        sw.pack(side="left", ipady=1)
+        if text:
+            cap = tk.Label(holder, text=text, bg=theme.SURFACE, fg=theme.TEXT, font=(theme.UI, 8), cursor="hand2")
+            cap.pack(side="left", padx=(4, 0))
+            cap.bind("<Button-1>", lambda e: self._pick_color(key))
+        sw.bind("<Button-1>", lambda e: self._pick_color(key))
+        sw.bind("<Enter>", lambda e: sw.configure(highlightbackground=theme.ACCENT))
+        sw.bind("<Leave>", lambda e: sw.configure(highlightbackground="#b9c6d6"))
+        return sw
 
     def _pick_color(self, key):
         if not self._prop_ids:
@@ -527,6 +652,8 @@ class App:
     def update_title(self):
         name = os.path.basename(self.path) if self.path else "Untitled"
         self.root.title("%s%s - %s" % ("*" if self.modified else "", name, APP_NAME))
+        if hasattr(self, "head_file"):
+            self.head_file.configure(text="—   %s%s" % (name, "  • unsaved" if self.modified else ""))
 
     def snapshot(self):
         return json.dumps({"doc": self.doc, "page": self.page_idx})
@@ -575,7 +702,7 @@ class App:
         c.delete("all")
         self.paths = dm.connector_paths(self.page)
         self._update_region()
-        self._draw_grid()
+        self._draw_paper()
         b = render.TkBackend(c, self.zoom, images=self.images)
         for s in dm.draw_order(self.page):
             b.tags = (s["id"], "cont" if dm.is_container(s) else "shape")
@@ -586,7 +713,10 @@ class App:
                 render.draw_connector(b, cn, self.paths[cn["id"]])
         self.restack()
         self.draw_overlay()
+        self._hover_id = None
         self.zoom_text.set("%d%%" % round(self.zoom * 100))
+        if hasattr(self, "zoom_scale"):
+            self._paint_zoom_slider()
 
     def redraw_shape(self, s):
         self.canvas.delete(s["id"])
@@ -617,50 +747,68 @@ class App:
 
     def _update_region(self):
         bb = dm.page_bbox(self.page, self.paths) or (0, 0, 0, 0)
-        self.region = (min(bb[0], 0) - 400, min(bb[1], 0) - 400, max(bb[2], 1600) + 400, max(bb[3], 1100) + 400)
+        self.paper = (min(bb[0] - 40, 0), min(bb[1] - 40, 0), max(bb[2] + 40, 1600), max(bb[3] + 40, 1100))
+        x0, y0, x1, y1 = self.paper
+        self.region = (x0 - 300, y0 - 300, x1 + 300, y1 + 300)
         z = self.zoom
         self.canvas.config(scrollregion=tuple(v * z for v in self.region))
 
-    def _draw_grid(self):
-        if not self.show_grid.get():
-            return
+    def _draw_paper(self):
+        """White sheet with a soft shadow on the grey desk, the grid on the sheet, and an empty-page hint."""
         c, z = self.canvas, self.zoom
-        step = 20
-        while step * z < 12:
-            step *= 2
-        x0, y0, x1, y1 = self.region
-        sx = math.floor(x0 / step) * step
-        sy = math.floor(y0 / step) * step
-        x = sx
-        while x <= x1:
-            major = (x // step) % 5 == 0
-            c.create_line(x * z, y0 * z, x * z, y1 * z, fill="#dfe6ee" if major else "#eff3f7", tags="grid")
-            x += step
-        y = sy
-        while y <= y1:
-            major = (y // step) % 5 == 0
-            c.create_line(x0 * z, y * z, x1 * z, y * z, fill="#dfe6ee" if major else "#eff3f7", tags="grid")
-            y += step
+        x0, y0, x1, y1 = (v * z for v in self.paper)
+        for off, col in ((7, "#d3dae3"), (4, "#c9d1db"), (2, "#bcc6d2")):
+            c.create_rectangle(x0 + off, y0 + off, x1 + off, y1 + off, fill=col, outline="", tags="grid")
+        c.create_rectangle(x0, y0, x1, y1, fill="#ffffff", outline="#c3ccd7", tags="grid")
+        if self.show_grid.get():
+            step = 20
+            while step * z < 12:
+                step *= 2
+            px0, py0, px1, py1 = self.paper
+            x = math.ceil(px0 / step) * step
+            while x < px1:
+                major = (x // step) % 5 == 0
+                c.create_line(x * z, y0 + 1, x * z, y1 - 1, fill="#e3e9f0" if major else "#f1f4f8", tags="grid")
+                x += step
+            y = math.ceil(py0 / step) * step
+            while y < py1:
+                major = (y // step) % 5 == 0
+                c.create_line(x0 + 1, y * z, x1 - 1, y * z, fill="#e3e9f0" if major else "#f1f4f8", tags="grid")
+                y += step
+        if not self.page["shapes"]:
+            cx, cy = self.view_center() if c.winfo_ismapped() else (700, 400)
+            cx = min(max(cx, self.paper[0] + 250), self.paper[2] - 250)
+            cy = min(max(cy, self.paper[1] + 150), self.paper[3] - 150)
+            X, Y = cx * z, cy * z
+            c.create_text(X, Y - 46, text=theme.G["network"], font=(self.icon_font, 40), fill="#c3cfdc",
+                          tags="grid")
+            c.create_text(X, Y + 10, text="Start your diagram", font=(theme.UI_SEMI, 15), fill="#5f7085",
+                          tags="grid")
+            c.create_text(X, Y + 38, text="Drag devices from the Shapes panel onto the page, then press Ctrl+3 "
+                          "to draw links.", font=(theme.UI, 10), fill="#8a97a8", tags="grid")
 
     def draw_overlay(self):
         c, z = self.canvas, self.zoom
         c.delete("overlay")
         shapes = self.sel_shapes()
+        single = len(shapes) == 1 and len(self.sel) == 1
         for s in shapes:
             c.create_rectangle(s["x"] * z - 3, s["y"] * z - 3, (s["x"] + s["w"]) * z + 3,
-                               (s["y"] + s["h"]) * z + 3, outline=SEL, dash=(3, 2), tags="overlay")
+                               (s["y"] + s["h"]) * z + 3, outline=SEL, width=1,
+                               dash=() if single else (4, 2), tags="overlay")
         for cn in self.sel_conns():
             pts = self.paths.get(cn["id"])
             if not pts:
                 continue
             flat = [v * z for p in pts for v in p]
-            c.create_line(flat, fill=SEL, width=1, dash=(3, 2), tags="overlay")
+            c.create_line(flat, fill=SEL, width=1, dash=(4, 3), tags="overlay")
             for (x, y) in (pts[0], pts[-1]):
-                c.create_rectangle(x * z - 4, y * z - 4, x * z + 4, y * z + 4, fill="#ffffff",
-                                   outline=SEL, tags="overlay")
-        if len(shapes) == 1 and len(self.sel) == 1:
+                c.create_oval(x * z - 5, y * z - 5, x * z + 5, y * z + 5, fill="#ffffff", outline=SEL,
+                              width=2, tags="overlay")
+        if single:
             for _, (x, y) in self._handles(shapes[0]):
-                c.create_rectangle(x - 4, y - 4, x + 4, y + 4, fill="#ffffff", outline=SEL, tags="overlay")
+                c.create_rectangle(x - 4, y - 4, x + 4, y + 4, fill="#ffffff", outline=SEL, width=1.5,
+                                   tags="overlay")
         n = len(self.sel)
         if n > 1:
             self.set_status("%d items selected" % n)
@@ -912,6 +1060,16 @@ class App:
         if self.tool.get() == "connect":
             self._hover(wx, wy)
         else:
+            item = None if self.drag else self.hit_test(wx, wy)
+            hid = item["id"] if item and item["id"] not in self.sel else None
+            if hid != getattr(self, "_hover_id", None):
+                self._hover_id = hid
+                self.canvas.delete("hover")
+                if item and hid and "kind" in item:
+                    z = self.zoom
+                    self.canvas.create_rectangle(item["x"] * z - 4, item["y"] * z - 4,
+                                                 (item["x"] + item["w"]) * z + 4, (item["y"] + item["h"]) * z + 4,
+                                                 outline="#9cc2ef", width=2, tags=("hover", "overlay"))
             h = self.hit_handle(e)
             cur = {"n": "sb_v_double_arrow", "s": "sb_v_double_arrow", "e": "sb_h_double_arrow",
                    "w": "sb_h_double_arrow", "nw": "size_nw_se", "se": "size_nw_se",
@@ -1089,20 +1247,27 @@ class App:
         shapes, conns = self.sel_shapes(), self.sel_conns()
         self.shape_frame.pack_forget()
         self.conn_frame.pack_forget()
+        self.empty_frame.pack_forget()
         self._prop_ids = []
         self._prop_loaded = {}
         if shapes and not conns:
             self._prop_ids = [s["id"] for s in shapes]
             self._load_shape_panel(shapes)
             self.shape_frame.pack(fill="x")
+            self.prop_icon.configure(text=theme.G["network"])
         elif conns and not shapes:
             self._prop_ids = [c["id"] for c in conns]
             self._load_conn_panel(conns)
             self.conn_frame.pack(fill="x")
+            self.prop_icon.configure(text=theme.G["link"])
         else:
+            self.prop_icon.configure(text=theme.G["edit"])
             self.prop_title.configure(text="Properties")
-            self.prop_hint.configure(text="Select a shape or connector." if not self.sel else
-                                     "%d shapes and %d connectors selected." % (len(shapes), len(conns)))
+            self.prop_hint.configure(text="Details of the selected device or link.")
+            self.empty_text.configure(text="Click a device or link to see its details here." if not self.sel else
+                                      "%d shapes and %d links selected. Select only shapes, or only links, "
+                                      "to edit them together." % (len(shapes), len(conns)))
+            self.empty_frame.pack(fill="x")
         self._prop_loaded = self._panel_values()
 
     def _set_text(self, widget, value, enabled=True):
@@ -1294,12 +1459,12 @@ class App:
         return base64.b64encode(buf.getvalue()).decode("ascii")
 
     def fill_palette(self):
+        T = theme
         for w in self.pal_inner.winfo_children():
             w.destroy()
         q = self.pal_search.get().strip().lower()
-        if q == "search shapes...":
+        if q == "search shapes and icons":
             q = ""
-        bg = "#f6f8fa"
         row = 0
         cats = [(c, [k for k, v in STENCILS.items() if v["cat"] == c]) for c in CATEGORIES]
         cats += [(c, ["img:" + n for n in names]) for c, names in self.libs.items() if c != CUSTOM]
@@ -1312,30 +1477,45 @@ class App:
             if not keys and not (cat == CUSTOM and not q):
                 continue
             is_open = bool(q) or opened.get(cat, total <= 40)
-            head = tk.Label(self.pal_inner, text="%s %s  (%d)" % ("▾" if is_open else "▸", cat,
-                                                                 len(keys) if q else total),
-                            bg=bg, fg="#34495e", font=("Segoe UI", 9, "bold"), anchor="w", cursor="hand2")
-            head.grid(row=row, column=0, columnspan=3, sticky="ew", padx=6, pady=(8, 2))
+            head = tk.Frame(self.pal_inner, bg=T.BG, cursor="hand2")
+            head.grid(row=row, column=0, columnspan=3, sticky="ew", padx=(8, 4), pady=(10, 4))
+            arrow = tk.Label(head, text=T.G["down"] if is_open else T.G["right"], font=(self.icon_font, 8),
+                             bg=T.BG, fg=T.MUTED, width=2)
+            arrow.pack(side="left")
+            name = tk.Label(head, text=cat, font=(T.UI_SEMI, 9), bg=T.BG, fg=T.TEXT)
+            name.pack(side="left")
+            badge = tk.Label(head, text=str(len(keys) if q else total), font=(T.UI, 7), bg="#e2e8ef",
+                             fg=T.MUTED, padx=5)
+            badge.pack(side="right", padx=(0, 4))
             if not q:
-                head.bind("<Button-1>", lambda e, c=cat, o=is_open: self._toggle_category(c, not o))
+                for w in (head, arrow, name, badge):
+                    w.bind("<Button-1>", lambda e, c=cat, o=is_open: self._toggle_category(c, not o))
+                    w.bind("<Enter>", lambda e, n=name: n.configure(fg=T.ACCENT))
+                    w.bind("<Leave>", lambda e, n=name: n.configure(fg=T.TEXT))
             row += 1
             if is_open:
                 cut = bool(q) and shown + len(keys) > 150   # keep the palette quick for broad searches
                 if cut:
                     keys = keys[:max(0, 150 - shown)]
                 for i, k in enumerate(keys):
-                    self._palette_item(k).grid(row=row + i // 3, column=i % 3, padx=3, pady=2)
+                    self._palette_item(k).grid(row=row + i // 3, column=i % 3,
+                                               padx=(8 if i % 3 == 0 else 3, 3), pady=3)
                 shown += len(keys)
                 row += (len(keys) + 2) // 3
                 if cut:
-                    tk.Label(self.pal_inner, text="More matches - type more of the name.", bg=bg,
-                             fg="#888888", font=("Segoe UI", 8)).grid(row=row, column=0, columnspan=3)
+                    tk.Label(self.pal_inner, text="More matches - type more of the name.", bg=T.BG,
+                             fg=T.MUTED, font=(T.UI, 8)).grid(row=row, column=0, columnspan=3, pady=4)
                     row += 1
             if cat == CUSTOM and is_open:
-                tk.Button(self.pal_inner, text="Import icon image...", relief="groove", bg="#ffffff",
-                          font=("Segoe UI", 8), command=self._cmd(self.import_icon)).grid(
-                    row=row, column=0, columnspan=3, sticky="ew", padx=6, pady=(4, 10))
+                imp = T.IconButton(self.pal_inner, T.G["add"], "Import icon images...",
+                                   self._cmd(self.import_icon), "Add your own PNG/JPG icons to the library",
+                                   small=True)
+                imp.configure(highlightthickness=1, highlightbackground=T.BORDER)
+                imp.grid(row=row, column=0, columnspan=3, sticky="ew", padx=(8, 4), pady=(4, 12))
                 row += 1
+        if not shown and q:
+            tk.Label(self.pal_inner, text='No shapes match "%s".' % q, bg=T.BG, fg=T.MUTED,
+                     font=(T.UI, 9)).grid(row=row, column=0, columnspan=3, padx=10, pady=20)
         self.pal_canvas.yview_moveto(0)
 
     def _toggle_category(self, cat, is_open):
@@ -1346,32 +1526,39 @@ class App:
         return k[4:].split("/")[-1] if k.startswith("img:") else STENCILS[k]["name"]
 
     def _palette_item(self, kind):
-        bg = "#f6f8fa"
-        f = tk.Frame(self.pal_inner, bg=bg, width=68, height=66)
+        T = theme
+        f = tk.Frame(self.pal_inner, bg=T.SURFACE, width=66, height=70, highlightthickness=1,
+                     highlightbackground="#e3e8ef", cursor="hand2")
         f.grid_propagate(False)
-        c = tk.Canvas(f, width=56, height=42, bg="#ffffff", highlightthickness=1,
-                      highlightbackground="#dde3ea", cursor="hand2")
-        c.place(relx=0.5, y=2, anchor="n")
-        lab = tk.Label(f, text=self._kind_name(kind), bg=bg, font=("Segoe UI", 7), wraplength=66,
-                       fg="#333333")
-        lab.place(relx=0.5, y=48, anchor="n")
+        c = tk.Canvas(f, width=58, height=44, bg=T.SURFACE, highlightthickness=0, cursor="hand2")
+        c.place(relx=0.5, y=4, anchor="n")
+        lab = tk.Label(f, text=self._kind_name(kind), bg=T.SURFACE, font=(T.UI, 7), wraplength=62,
+                       fg=T.TEXT, cursor="hand2")
+        lab.place(relx=0.5, y=50, anchor="n")
         st = STENCILS.get(kind)
         w, h = (st["w"], st["h"]) if st else (40, 40)
         if not st and self._ensure_icon(kind[4:]):
             im = self.images.pil(kind[4:])
             if im:
                 w, h = im.size
-        sc = min(48 / w, 34 / h, 1.0)
+        sc = min(48 / w, 36 / h, 1.0)
         shape = {"id": "_", "kind": kind, "x": 0, "y": 0, "w": w, "h": h, "data": {},
                  "label": "Abc" if kind == "text" else "", "font": 11}
         b = render.TkBackend(c, sc, (58 - w * sc) / 2, (44 - h * sc) / 2, self.images)
         render.draw_shape(b, shape, labels=(kind == "text"))
+        T.Tooltip(f, "%s\nDrag onto the page, or click to add" % self._kind_name(kind))
+
+        def paint(on):
+            col = T.ACCENT_SOFT if on else T.SURFACE
+            for wdg in (f, c, lab):
+                wdg.configure(bg=col)
+            f.configure(highlightbackground="#9cc2ef" if on else "#e3e8ef")
         for wdg in (c, lab, f):
             wdg.bind("<ButtonPress-1>", lambda e, k=kind: self._pal_press(e, k))
             wdg.bind("<B1-Motion>", self._pal_motion)
             wdg.bind("<ButtonRelease-1>", self._pal_release)
-            wdg.bind("<Enter>", lambda e, cc=c: cc.configure(highlightbackground=SEL))
-            wdg.bind("<Leave>", lambda e, cc=c: cc.configure(highlightbackground="#dde3ea"))
+            wdg.bind("<Enter>", lambda e: paint(True), add="+")
+            wdg.bind("<Leave>", lambda e: paint(False), add="+")
             if kind.startswith("img:"):
                 wdg.bind("<ButtonPress-3>", lambda e, k=kind: self._custom_menu(e, k))
         return f
@@ -1643,22 +1830,33 @@ class App:
 
     # ================================================================= pages
     def rebuild_page_tabs(self):
+        T = theme
         bar = self.page_bar
         for w in bar.winfo_children():
             w.destroy()
+        tk.Label(bar, text=T.G["page"], font=(self.icon_font, 10), bg=T.BG, fg=T.MUTED).pack(
+            side="left", padx=(10, 4))
         for i, p in enumerate(self.doc["pages"]):
             cur = i == self.page_idx
-            b = tk.Label(bar, text="  %s  " % p["name"], bg="#ffffff" if cur else "#e9edf2",
-                         fg="#1b2f45", font=("Segoe UI", 9, "bold" if cur else "normal"),
-                         relief="solid" if cur else "flat", bd=1, padx=4, pady=3, cursor="hand2")
-            b.pack(side="left", padx=(4 if i == 0 else 1, 0), pady=(0, 3))
-            b.bind("<Button-1>", lambda e, i=i: self._cmd(lambda: self.switch_page(i))())
-            b.bind("<Double-Button-1>", lambda e: self._cmd(self.rename_page)())
-            b.bind("<Button-3>", lambda e, i=i: self._page_menu(e, i))
-        add = tk.Label(bar, text=" + ", bg="#e9edf2", fg="#1b2f45", font=("Segoe UI", 10, "bold"),
+            tab = tk.Frame(bar, bg=T.SURFACE if cur else T.BG, cursor="hand2")
+            tab.pack(side="left", padx=(0, 2))
+            tk.Frame(tab, bg=T.ACCENT if cur else T.BG, height=2).pack(fill="x")
+            lab = tk.Label(tab, text=p["name"], bg=T.SURFACE if cur else T.BG, fg=T.TEXT if cur else T.MUTED,
+                           font=(T.UI_SEMI if cur else T.UI, 9), padx=12, pady=4, cursor="hand2")
+            lab.pack()
+            for w in (tab, lab):
+                w.bind("<Button-1>", lambda e, i=i: self._cmd(lambda: self.switch_page(i))())
+                w.bind("<Double-Button-1>", lambda e: self._cmd(self.rename_page)())
+                w.bind("<Button-3>", lambda e, i=i: self._page_menu(e, i))
+                if not cur:
+                    w.bind("<Enter>", lambda e, l=lab: l.configure(fg=T.ACCENT))
+                    w.bind("<Leave>", lambda e, l=lab: l.configure(fg=T.MUTED))
+        add = tk.Label(bar, text=T.G["add"], bg=T.BG, fg=T.ICON, font=(self.icon_font, 10), padx=8, pady=4,
                        cursor="hand2")
         add.pack(side="left", padx=4)
         add.bind("<Button-1>", lambda e: self._cmd(self.new_page)())
+        add.bind("<Enter>", lambda e: add.configure(fg=T.ACCENT, bg=T.HOVER))
+        add.bind("<Leave>", lambda e: add.configure(fg=T.ICON, bg=T.BG))
         self._tooltip(add, "Add a page")
 
     def _page_menu(self, e, i):
