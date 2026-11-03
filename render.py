@@ -284,12 +284,14 @@ class ImageStore:
     def __init__(self):
         self.data = {}      # name -> base64 PNG
         self._pil = {}
+        self._small = {}    # name -> preview copy (<= 160 px) for palette tiles and zoomed-out views
         self._tk = {}
 
     def register(self, name, b64):
         if self.data.get(name) != b64:
             self.data[name] = b64
             self._pil.pop(name, None)
+            self._small.pop(name, None)
 
     def pil(self, name):
         if name not in self._pil:
@@ -308,6 +310,12 @@ class ImageStore:
             if im is None:
                 return None
             from PIL import Image, ImageTk
+            if max(W, H) <= 80 and max(im.size) > 160:
+                if name not in self._small:
+                    small = im.copy()
+                    small.thumbnail((160, 160), Image.LANCZOS)
+                    self._small[name] = small
+                im = self._small[name]
             if len(self._tk) > 400:
                 self._tk.clear()
             self._tk[key] = ImageTk.PhotoImage(im.resize((max(1, W), max(1, H)), Image.LANCZOS))

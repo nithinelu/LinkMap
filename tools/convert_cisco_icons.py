@@ -1,4 +1,4 @@
-"""Convert the Cisco topology icon packs into PNGs for Network Diagram Designer."""
+"""Convert the Cisco topology icon packs into PNGs for LinkMap."""
 import colorsys, io, os, re, sys, zipfile
 from PIL import Image, ImageDraw
 
@@ -70,15 +70,16 @@ for s in slides:
         sc = blue_score(im) + (im.width * im.height) / 1e9
         if sc > score:
             best, score = im, sc
-    if score < -90:   # no navy 'Default' among the large ones: accept a smaller navy variant
-        for m in sorted({m for a, m in pics if a >= big * 0.03}):
+    best_is_coloured = best is not None and max(best.convert("RGB").resize((1, 1)).getpixel((0, 0))) - min(best.convert("RGB").resize((1, 1)).getpixel((0, 0))) > 60
+    if score < -90:   # no navy "Default" among the large ones (only status colours): accept a smaller navy one
+        for m in sorted({m for a, m in pics}):
             try:
                 im = Image.open(io.BytesIO(p.read("ppt/media/" + m)))
                 im.load()
             except Exception:
                 continue
             sc = blue_score(im)
-            if sc > -60 and sc > score:
+            if sc > score + 8 and best_is_coloured:
                 best, score = im, sc
     if best is None:
         continue

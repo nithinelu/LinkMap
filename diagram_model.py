@@ -80,7 +80,7 @@ def load(path):
     with open(path, "r", encoding="utf-8") as f:
         doc = json.load(f)
     if doc.get("app") != APP_TAG or not doc.get("pages"):
-        raise ValueError("Not a Network Diagram file.")
+        raise ValueError("Not a LinkMap diagram file.")
     doc.setdefault("images", {})
     max_id = 0
     for p in doc["pages"]:

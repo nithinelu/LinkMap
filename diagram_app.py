@@ -1,4 +1,4 @@
-"""Network Diagram Designer - a Visio-style editor for network diagrams.
+"""LinkMap - a Visio-style editor for network diagrams.
 
 Drag devices from the stencil palette, link them with connectors (Ctrl+3),
 group them in zones, label interfaces and IPs, then export PNG / SVG / PDF,
@@ -18,26 +18,35 @@ import render
 import theme
 from stencils import STENCILS, CATEGORIES
 
-APP_NAME = "Network Diagram Designer"
+APP_NAME = "LinkMap"
+AUTHOR = "Nithin Eluvathingal"
+LICENSE_NAME = "MIT License"
+COPYRIGHT_YEAR = "2026"
 FILE_EXT = ".netdiag"
 HERE = os.path.dirname(os.path.abspath(__file__))
 ICON_DIR = os.path.join(HERE, "icons")
 SETTINGS_DIR = os.path.join(os.environ.get("APPDATA", HERE), APP_NAME)
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
+# settings from before the rename to LinkMap, used once if LinkMap has none yet
+OLD_SETTINGS_FILE = os.path.join(os.environ.get("APPDATA", HERE), "Network Diagram Designer", "settings.json")
 GRID = 10
 SEL = "#1a6fd1"
 UNDO_LIMIT = 80
 CUSTOM = "Custom icons"
+HW_PREFIX = "HW - "             # icon folders made from Cisco product stencils
+HW_GROUP = "Cisco hardware"
 TEXT_INPUTS = (tk.Entry, tk.Text, tk.Spinbox, ttk.Entry, ttk.Spinbox, ttk.Combobox)
 KIND_BY_NAME = {v["name"]: k for k, v in STENCILS.items()}
 
 
 def load_settings():
-    try:
-        with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return {}
+    for path in (SETTINGS_FILE, OLD_SETTINGS_FILE):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            continue
+    return {}
 
 
 def save_settings(data):
@@ -138,6 +147,7 @@ class App:
         f.add_command(label="Export page as PNG...", command=C(self.export_png))
         f.add_command(label="Export page as SVG...", command=C(self.export_svg))
         f.add_command(label="Export all pages to PDF...", command=C(self.export_pdf))
+        f.add_command(label="Export as Visio drawing (.vsdx)...", command=C(self.export_vsdx))
         f.add_command(label="Copy page as image", accelerator="Ctrl+Shift+C", command=C(self.copy_image))
         f.add_separator()
         f.add_command(label="Export device/link inventory to Excel...", command=C(self.export_inventory))
@@ -204,6 +214,8 @@ class App:
 
         h = tk.Menu(m, tearoff=0)
         h.add_command(label="How to use / shortcuts", command=self.show_help)
+        h.add_separator()
+        h.add_command(label="About %s" % APP_NAME, command=self.show_about)
         m.add_cascade(label="Help", menu=h)
         self.root.config(menu=m)
 
@@ -233,6 +245,13 @@ class App:
         hb.bind("<Enter>", lambda e: hb.configure(fg="#ffffff"))
         hb.bind("<Leave>", lambda e: hb.configure(fg=T.HEADER_MUTED))
         T.Tooltip(hb, "How to use / shortcuts")
+        credit = tk.Label(head, text="© %s %s  ·  %s" % (COPYRIGHT_YEAR, AUTHOR, LICENSE_NAME),
+                          bg=T.HEADER, fg=T.HEADER_MUTED, font=(T.UI, 9), cursor="hand2")
+        credit.pack(side="right", padx=(0, 4))
+        credit.bind("<Button-1>", lambda e: self.show_about())
+        credit.bind("<Enter>", lambda e: credit.configure(fg="#ffffff"))
+        credit.bind("<Leave>", lambda e: credit.configure(fg=T.HEADER_MUTED))
+        T.Tooltip(credit, "About %s and its licence" % APP_NAME)
 
         # --- ribbon
         rib = tk.Frame(self.root, bg=T.SURFACE)
@@ -271,6 +290,8 @@ class App:
                                       (T.G["copy"], "Copy image", self.copy_image,
                                        "Copy this page to the clipboard (paste into Word / PowerPoint / Outlook)"),
                                       (T.G["page"], "PDF", self.export_pdf, "Export all pages to one PDF"),
+                                      (T.G["shapes"], "Visio", self.export_vsdx,
+                                       "Export all pages as a Visio drawing (.vsdx)"),
                                       (T.G["excel"], "Inventory", self.export_inventory,
                                        "Export devices and links to Excel")):
             B(g, glyph, text, C(cmd), tip).pack(side="left", pady=(4, 0))
@@ -314,7 +335,7 @@ class App:
         ent.bind("<FocusIn>", lambda e: box.configure(highlightbackground=T.ACCENT), add="+")
         ent.bind("<FocusOut>", lambda e: box.configure(highlightbackground=T.BORDER), add="+")
         self._placeholder(ent, self.pal_search, "Search shapes and icons")
-        self.pal_search.trace_add("write", lambda *a: self.fill_palette())
+        self.pal_search.trace_add("write", lambda *a: self._search_soon())
         tk.Frame(pal, bg=T.BORDER, height=1).pack(fill="x")
         wrap = tk.Frame(pal, bg=T.BG)
         wrap.pack(fill="both", expand=True)
@@ -1470,53 +1491,91 @@ class App:
         cats += [(c, ["img:" + n for n in names]) for c, names in self.libs.items() if c != CUSTOM]
         cats.append((CUSTOM, ["img:" + n for n in self.libs[CUSTOM]]))
         opened = self.settings.setdefault("pal_open", {})
+        # the many "HW - <series>" hardware stencils live under one collapsible "Cisco hardware" group
+        hw = [c for c in cats if c[0].startswith(HW_PREFIX)]
+        hw_open = bool(q) or opened.get(HW_GROUP, False)
+        if hw:
+            at = cats.index(hw[0])
+            cats = [c for c in cats if not c[0].startswith(HW_PREFIX)]
+            cats.insert(at, (HW_GROUP, None))
         shown = 0
         for cat, keys in cats:
-            total = len(keys)
-            keys = [k for k in keys if not q or q in self._kind_name(k).lower() or q in cat.lower()]
-            if not keys and not (cat == CUSTOM and not q):
-                continue
-            is_open = bool(q) or opened.get(cat, total <= 40)
-            head = tk.Frame(self.pal_inner, bg=T.BG, cursor="hand2")
-            head.grid(row=row, column=0, columnspan=3, sticky="ew", padx=(8, 4), pady=(10, 4))
-            arrow = tk.Label(head, text=T.G["down"] if is_open else T.G["right"], font=(self.icon_font, 8),
-                             bg=T.BG, fg=T.MUTED, width=2)
-            arrow.pack(side="left")
-            name = tk.Label(head, text=cat, font=(T.UI_SEMI, 9), bg=T.BG, fg=T.TEXT)
-            name.pack(side="left")
-            badge = tk.Label(head, text=str(len(keys) if q else total), font=(T.UI, 7), bg="#e2e8ef",
-                             fg=T.MUTED, padx=5)
-            badge.pack(side="right", padx=(0, 4))
-            if not q:
-                for w in (head, arrow, name, badge):
-                    w.bind("<Button-1>", lambda e, c=cat, o=is_open: self._toggle_category(c, not o))
-                    w.bind("<Enter>", lambda e, n=name: n.configure(fg=T.ACCENT))
-                    w.bind("<Leave>", lambda e, n=name: n.configure(fg=T.TEXT))
-            row += 1
-            if is_open:
-                cut = bool(q) and shown + len(keys) > 150   # keep the palette quick for broad searches
-                if cut:
-                    keys = keys[:max(0, 150 - shown)]
-                for i, k in enumerate(keys):
-                    self._palette_item(k).grid(row=row + i // 3, column=i % 3,
-                                               padx=(8 if i % 3 == 0 else 3, 3), pady=3)
-                shown += len(keys)
-                row += (len(keys) + 2) // 3
-                if cut:
-                    tk.Label(self.pal_inner, text="More matches - type more of the name.", bg=T.BG,
-                             fg=T.MUTED, font=(T.UI, 8)).grid(row=row, column=0, columnspan=3, pady=4)
-                    row += 1
-            if cat == CUSTOM and is_open:
-                imp = T.IconButton(self.pal_inner, T.G["add"], "Import icon images...",
-                                   self._cmd(self.import_icon), "Add your own PNG/JPG icons to the library",
-                                   small=True)
-                imp.configure(highlightthickness=1, highlightbackground=T.BORDER)
-                imp.grid(row=row, column=0, columnspan=3, sticky="ew", padx=(8, 4), pady=(4, 12))
-                row += 1
+            if keys is None:              # the hardware group header
+                if not q:
+                    row = self._pal_header(row, HW_GROUP, "%d series" % len(hw), hw_open, HW_GROUP, 8)
+                if not hw_open:
+                    continue
+                sub = hw
+            else:
+                sub = [(cat, keys)]
+            for scat, skeys in sub:
+                total = len(skeys)
+                skeys = [k for k in skeys if not q or q in self._kind_name(k).lower() or q in scat.lower()]
+                if not skeys and not (scat == CUSTOM and not q):
+                    continue
+                is_open = bool(q) or opened.get(scat, total <= 40 and not scat.startswith(HW_PREFIX))
+                indent = 20 if scat.startswith(HW_PREFIX) and not q else 8
+                label = scat[len(HW_PREFIX):] if scat.startswith(HW_PREFIX) and not q else scat
+                row = self._pal_header(row, label, str(len(skeys) if q else total), is_open,
+                                       None if q else scat, indent)
+                cat, keys = scat, skeys
+                row = self._pal_items(row, cat, keys, is_open, q, shown)
+                if is_open:
+                    shown += min(len(keys), max(0, 90 - shown)) if q else len(keys)
         if not shown and q:
             tk.Label(self.pal_inner, text='No shapes match "%s".' % q, bg=T.BG, fg=T.MUTED,
                      font=(T.UI, 9)).grid(row=row, column=0, columnspan=3, padx=10, pady=20)
         self.pal_canvas.yview_moveto(0)
+
+    def _search_soon(self):
+        """Refresh the palette once typing pauses, not on every key."""
+        if getattr(self, "_search_job", None):
+            self.root.after_cancel(self._search_job)
+        self._search_job = self.root.after(250, self.fill_palette)
+
+    def _pal_header(self, row, label, badge_text, is_open, toggle_key, indent):
+        """One collapsible palette heading; returns the next free grid row."""
+        T = theme
+        head = tk.Frame(self.pal_inner, bg=T.BG, cursor="hand2")
+        head.grid(row=row, column=0, columnspan=3, sticky="ew", padx=(indent, 4), pady=(10 if indent < 20 else 4, 4))
+        arrow = tk.Label(head, text=T.G["down"] if is_open else T.G["right"], font=(self.icon_font, 8),
+                         bg=T.BG, fg=T.MUTED, width=2)
+        arrow.pack(side="left")
+        name = tk.Label(head, text=label, font=(T.UI_SEMI if indent < 20 else T.UI, 9), bg=T.BG, fg=T.TEXT)
+        name.pack(side="left")
+        badge = tk.Label(head, text=badge_text, font=(T.UI, 7), bg="#e2e8ef", fg=T.MUTED, padx=5)
+        badge.pack(side="right", padx=(0, 4))
+        if toggle_key:
+            for w in (head, arrow, name, badge):
+                w.bind("<Button-1>", lambda e, c=toggle_key, o=is_open: self._toggle_category(c, not o))
+                w.bind("<Enter>", lambda e, n=name: n.configure(fg=T.ACCENT))
+                w.bind("<Leave>", lambda e, n=name: n.configure(fg=T.TEXT))
+        return row + 1
+
+    def _pal_items(self, row, cat, keys, is_open, q, shown):
+        """The tiles of one open category; returns the next free grid row."""
+        T = theme
+        if not is_open:
+            return row
+        cut = bool(q) and shown + len(keys) > 90    # keep the palette quick for broad searches
+        if cut:
+            keys = keys[:max(0, 90 - shown)]
+        for i, k in enumerate(keys):
+            self._palette_item(k).grid(row=row + i // 3, column=i % 3,
+                                       padx=(8 if i % 3 == 0 else 3, 3), pady=3)
+        row += (len(keys) + 2) // 3
+        if cut:
+            tk.Label(self.pal_inner, text="More matches - type more of the name.", bg=T.BG,
+                     fg=T.MUTED, font=(T.UI, 8)).grid(row=row, column=0, columnspan=3, pady=4)
+            row += 1
+        if cat == CUSTOM:
+            imp = T.IconButton(self.pal_inner, T.G["add"], "Import icon images...",
+                               self._cmd(self.import_icon), "Add your own PNG/JPG icons to the library",
+                               small=True)
+            imp.configure(highlightthickness=1, highlightbackground=T.BORDER)
+            imp.grid(row=row, column=0, columnspan=3, sticky="ew", padx=(8, 4), pady=(4, 12))
+            row += 1
+        return row
 
     def _toggle_category(self, cat, is_open):
         self.settings.setdefault("pal_open", {})[cat] = is_open
@@ -1645,8 +1704,13 @@ class App:
             self.doc["images"][name] = self.images.data[name]
             im = self.images.pil(name)
             if im:
-                sc = 64 / max(im.size)
-                w, h = round(im.size[0] * sc), round(im.size[1] * sc)
+                aspect = im.size[0] / max(1, im.size[1])
+                if aspect >= 2.5:     # front/rear panels and line cards: keep them readable
+                    w = round(min(320, 40 * aspect))
+                    h = round(w / aspect)
+                else:
+                    sc = 64 / max(im.size)
+                    w, h = round(im.size[0] * sc), round(im.size[1] * sc)
         s = dm.new_shape(self.doc, kind, snap(wx, self.snap_on.get()), snap(wy, self.snap_on.get()), w, h)
         if kind.startswith("img:"):
             s["label"] = self._kind_name(kind)
@@ -1972,7 +2036,7 @@ class App:
             return
         p = filedialog.askopenfilename(parent=self.root, title="Open diagram",
                                        initialdir=self.settings.get("last_dir"),
-                                       filetypes=[("Network diagrams", "*" + FILE_EXT), ("All files", "*.*")])
+                                       filetypes=[("LinkMap diagrams", "*" + FILE_EXT), ("All files", "*.*")])
         if p:
             self.open_file(p)
 
@@ -2003,7 +2067,7 @@ class App:
         p = filedialog.asksaveasfilename(parent=self.root, title="Save diagram as", defaultextension=FILE_EXT,
                                          initialdir=self.settings.get("last_dir"),
                                          initialfile=os.path.basename(self.path) if self.path else "Network Diagram",
-                                         filetypes=[("Network diagrams", "*" + FILE_EXT)])
+                                         filetypes=[("LinkMap diagrams", "*" + FILE_EXT)])
         if not p:
             return False
         self.path = p
@@ -2061,6 +2125,19 @@ class App:
         except Exception as ex:
             return messagebox.showerror(APP_NAME, "Export failed:\n%s" % ex)
         self.set_status("Exported %d page(s) to %s" % (len(imgs), p))
+
+    def export_vsdx(self):
+        if not any(pg["shapes"] for pg in self.doc["pages"]):
+            return messagebox.showinfo(APP_NAME, "There is nothing to export yet.")
+        p = self._ask_export(".vsdx", "Visio drawing", suffix=False)
+        if not p:
+            return
+        try:
+            import vsdx_export
+            shapes, pages = vsdx_export.export(self.doc, self.images, p)
+        except Exception as ex:
+            return messagebox.showerror(APP_NAME, "Visio export failed:\n%s" % ex)
+        self.set_status("Exported %d shapes on %d page(s) to %s" % (shapes, pages, p))
 
     def copy_image(self):
         try:
@@ -2137,6 +2214,50 @@ class App:
             self.sel = []
             self.draw_overlay()
             self.refresh_props()
+
+    def show_about(self):
+        """About window: app name, author and the full MIT licence text from LICENSE."""
+        T = theme
+        try:
+            with open(os.path.join(HERE, "LICENSE"), encoding="utf-8") as f:
+                licence = f.read().strip()
+        except OSError:
+            licence = "%s\n\nCopyright (c) %s %s" % (LICENSE_NAME, COPYRIGHT_YEAR, AUTHOR)
+        win = tk.Toplevel(self.root)
+        win.title("About %s" % APP_NAME)
+        win.configure(bg=T.SURFACE)
+        win.transient(self.root)
+        win.resizable(False, False)
+        try:
+            win.iconbitmap(os.path.join(HERE, "app.ico"))
+        except tk.TclError:
+            pass
+        head = tk.Frame(win, bg=T.HEADER)
+        head.pack(fill="x")
+        if getattr(self, "_logo", None):
+            tk.Label(head, image=self._logo, bg=T.HEADER).pack(side="left", padx=(16, 8), pady=14)
+        tk.Label(head, text=APP_NAME, bg=T.HEADER, fg="#ffffff", font=(T.UI_SEMI, 15)).pack(side="left")
+        body = tk.Frame(win, bg=T.SURFACE)
+        body.pack(fill="both", expand=True, padx=18, pady=14)
+        tk.Label(body, text="Visio-style network diagrams: devices, links, ports and IPs, with PNG, SVG, PDF,\n"
+                            "Visio and Excel inventory export.", bg=T.SURFACE, fg=T.TEXT, font=(T.UI, 9),
+                 justify="left").pack(anchor="w")
+        tk.Label(body, text="Created by %s" % AUTHOR, bg=T.SURFACE, fg=T.TEXT, font=(T.UI_SEMI, 10)).pack(
+            anchor="w", pady=(10, 0))
+        tk.Label(body, text="Released under the %s" % LICENSE_NAME, bg=T.SURFACE, fg=T.MUTED,
+                 font=(T.UI, 9)).pack(anchor="w", pady=(0, 8))
+        box = tk.Text(body, width=72, height=14, wrap="word", font=(T.UI, 8), bg=T.BG, fg=T.TEXT, relief="flat",
+                      highlightthickness=1, highlightbackground=T.BORDER, padx=8, pady=6)
+        box.insert("1.0", licence)
+        box.configure(state="disabled")
+        box.pack(fill="both")
+        ttk.Button(body, text="Close", style="Accent.TButton", command=win.destroy).pack(anchor="e", pady=(12, 0))
+        win.bind("<Escape>", lambda e: win.destroy())
+        win.update_idletasks()
+        x = self.root.winfo_rootx() + (self.root.winfo_width() - win.winfo_width()) // 2
+        y = self.root.winfo_rooty() + (self.root.winfo_height() - win.winfo_height()) // 3
+        win.geometry("+%d+%d" % (max(0, x), max(0, y)))
+        win.grab_set()
 
     def show_help(self):
         messagebox.showinfo(APP_NAME, (

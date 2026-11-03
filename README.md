@@ -1,9 +1,9 @@
-# Network Diagram Designer
+# LinkMap
 
-A Visio-style desktop editor for network diagrams (Python + Tkinter).
+LinkMap is a Visio-style desktop editor for network diagrams (Python + Tkinter).
 
 ## Start
-- Desktop / Start Menu shortcut **Network Diagram Designer**, or `run_app.bat`.
+- Desktop / Start Menu shortcut **LinkMap**, or `run_app.bat`.
 - First time on a new PC: `setup.bat` (installs Pillow, openpyxl, pywin32 and the shortcuts,
   and makes `.netdiag` files open in the app).
 
@@ -36,8 +36,17 @@ icons may be used freely but not altered. To refresh them, download `icon-librar
 and `3015_jpeg.zip` from that page, extract them (the pptx into `<work>\pptx\lib.pptx`, the JPGs into
 `<work>\jpg\`), then run
 `python tools\convert_cisco_icons.py <work> icons`.
-The product hardware stencils on Cisco's Visio stencil page are old binary .vss files that need Visio,
-so they are not included.
+## Cisco hardware stencils (front/rear panels)
+Categories starting with **HW -** hold real product artwork (front and rear panels, modules) taken from
+Cisco's Visio stencils at https://www.cisco.com/c/en/us/products/visio-stencil-listing.html. Visio isn't
+needed: `tools\vss_reader.py` reads the old binary `.vss` files directly and pulls out the embedded panel
+pictures. Wide panels are placed about 320 px wide so the ports stay readable.
+
+To add more, download stencil ZIPs from that page into a folder, then run
+`python tools\convert_cisco_stencils.py <folder with the zips> icons`.
+Each stencil becomes its own **HW - ...** category, with Cisco's part-number names (e.g. `C1000-24P Front`)
+where the stencil has them. Very old stencils (Visio 2002 and earlier, e.g. the VG 224 one) aren't supported
+and are skipped. The converter needs `olefile` (`pip install olefile`).
 
 Any sub-folder of `icons\` shows up as its own palette category, so you can drop in other vendors' PNGs
 (for example `icons\Fortinet\`).
@@ -50,6 +59,10 @@ Each diagram stores its own copy of the icons it uses, so the `.netdiag` file wo
 ## Output
 - **File > Export page as PNG** (high resolution) or **SVG**.
 - **File > Export all pages to PDF**.
+- **Visio** (File > Export as Visio drawing): a `.vsdx` with every page. Zones and basic shapes become
+  native, editable Visio shapes; device icons are pictures with their name/IP label underneath; links are
+  lines on the same route with their link and port labels. Links are not glued, so in Visio they don't
+  follow a device you move.
 - **Copy image** (Ctrl+Shift+C) puts the page on the clipboard so you can paste it into Word, PowerPoint or Outlook.
 - **Inventory**: an Excel workbook with a *Devices* sheet (name, type, IP, model, serial, location, notes)
   and a *Links* sheet (device, port, device, port, label).
@@ -59,4 +72,4 @@ Each diagram stores its own copy of the icons it uses, so the `.netdiag` file wo
 - `render.py`: drawing engine. The same routines draw the screen (Tk), PNG/PDF (Pillow) and SVG
 - `stencils.py`: icon library. Each icon is made of simple shapes in a 0..1 box, so you can add more there
 - `diagram_model.py`: file format (`.netdiag` = JSON), exports, inventory
-- Settings: `%APPDATA%\Network Diagram Designer\settings.json`
+- Settings: `%APPDATA%\LinkMap\settings.json`
