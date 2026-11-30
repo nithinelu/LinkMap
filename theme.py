@@ -23,7 +23,7 @@ MUTED = "#6b7a8c"
 ICON = "#2d4159"
 
 # icon glyphs (Segoe Fluent Icons / Segoe MDL2 Assets)
-G = dict(new="", open="", save="", undo="", redo="", delete="",
+G = dict(download="", new="", open="", save="", undo="", redo="", delete="",
          pointer="", link="", front="", back="", align="", zoom_in="",
          zoom_out="", fit="", photo="", copy="", excel="", search="",
          add="", down="", right="", help="", page="", info="",

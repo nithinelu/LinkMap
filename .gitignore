@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+*.tmp
+# Cisco hardware panels are large (~174 MB): build them locally with tools/convert_cisco_stencils.py
+icons/HW - */
+!icons/HW - Fortinet */

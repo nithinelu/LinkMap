@@ -217,7 +217,8 @@ def draw_shape(b, s, labels=True):
     lines = label_lines(s)
     if label_pos(s) == "inside":
         top = y + h / 2 - len(lines) * size * LINE_H / 2
-        draw_text_lines(b, x + w / 2, top, lines, size, tcolor, s.get("bold", False))
+        draw_text_lines(b, x + w / 2, top, lines, size, tcolor, s.get("bold", False),
+                        bg=s.get("bg") if kind == "text" else None)
     else:
         draw_text_lines(b, x + w / 2, y + h + 3, lines, size, tcolor, s.get("bold", False))
 

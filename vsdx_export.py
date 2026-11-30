@@ -5,6 +5,7 @@ embedded as pictures with their label underneath; links become lines on the same
 labels. Units: LinkMap world pixels are written as 1/96 inch, Visio's y axis points up.
 """
 import io
+import math
 import zipfile
 from xml.sax.saxutils import escape
 
@@ -38,6 +39,7 @@ class _Page:
         self.w = (bb[2] - bb[0] + 2 * MARGIN) / DPI
         self.h = (bb[3] - bb[1] + 2 * MARGIN) / DPI
         self.shapes, self.media, self.next_id = [], [], 1
+        self.connects = []     # (line id, 'BeginX'/'EndX', shape id)
 
     # world px -> page inches
     def X(self, x):
@@ -78,12 +80,14 @@ class _Page:
         text = "\n".join(render.label_lines(s))
         size = s.get("font", 11) + (1 if kind == "container" else 0)
         color = line if kind == "container" else s.get("text_color", "#1a1a1a")
+        vid = self.new_id()
         xml = ('<Shape ID="%d" NameU="%s" Name="%s" Type="Shape" LineStyle="0" FillStyle="0" TextStyle="0">%s%s%s%s'
                '<Text>%s</Text></Shape>'
-               % (self.new_id(), escape(st["name"]), escape(st["name"]), "".join(cells), geom,
+               % (vid, escape(st["name"]), escape(st["name"]), "".join(cells), geom,
                   self._char(size, color, s.get("bold", False) or kind == "container"),
                   self._para(0 if kind == "container" else 1), escape(text)))
         self.shapes.append((0 if kind == "container" else 2, xml))
+        return vid
 
     @staticmethod
     def _geometry(kind, w, h):
@@ -121,40 +125,56 @@ class _Page:
                  cell("TxtHeight", th), cell("TxtLocPinX", tw / 2), cell("TxtLocPinY", th / 2),
                  cell("TopMargin", 0), cell("BottomMargin", 0)]
         name = escape((s.get("label") or "Device").split("\n")[0][:60])
+        vid = self.new_id()
         xml = ('<Shape ID="%d" NameU="%s" Name="%s" Type="Foreign" LineStyle="0" FillStyle="0" TextStyle="0">%s%s%s'
                '<ForeignData ForeignType="Bitmap" CompressionType="PNG"><Rel r:id="%s"/></ForeignData>'
                '<Text>%s</Text></Shape>'
-               % (self.new_id(), name, name, "".join(cells),
+               % (vid, name, name, "".join(cells),
                   self._char(size, s.get("text_color", "#1a1a1a"), s.get("bold", False)), self._para(1),
                   rid, escape("\n".join(lines))))
         self.shapes.append((2, xml))
+        return vid
 
-    def add_line(self, c, pts):
-        """A link: a line shape on the routed path (absolute geometry inside its bounding box)."""
+    def add_line(self, c, pts, begin_vid=None, end_vid=None):
+        """A link as a Visio 1-D connector on its routed path, glued to its shapes when their ids are given.
+
+        Geometry is in the connector's local frame: x along begin -> end, Pin at the midpoint.
+        """
         P = [(self.X(x), self.Y(y)) for x, y in pts]
-        xs, ys = [p[0] for p in P], [p[1] for p in P]
-        bx, by = min(xs), min(ys)
-        w, h = max(max(xs) - bx, 0.001), max(max(ys) - by, 0.001)
+        (bx, by), (ex, ey) = P[0], P[-1]
+        length = math.hypot(ex - bx, ey - by)
+        if length < 1e-4:
+            ex, length = bx + 0.001, 0.001
+        ang = math.atan2(ey - by, ex - bx)
+        cs, sn = math.cos(ang), math.sin(ang)
+        local = [((x - bx) * cs + (y - by) * sn, -(x - bx) * sn + (y - by) * cs) for x, y in P]
         color = c.get("color", "#2c3e50")
         arrow = c.get("arrow", "none")
-        cells = [cell("PinX", bx + w / 2), cell("PinY", by + h / 2), cell("Width", w), cell("Height", h),
-                 cell("LocPinX", w / 2), cell("LocPinY", h / 2), cell("LineColor", color),
-                 cell("LineWeight", c.get("width", 2) / DPI, "PT"),
-                 cell("LinePattern", str(DASH_PATTERN.get(c.get("dash", "solid"), 1))),
-                 cell("FillPattern", "0"),
+        cells = [cell("BeginX", bx), cell("BeginY", by), cell("EndX", ex), cell("EndY", ey),
+                 cell("PinX", (bx + ex) / 2), cell("PinY", (by + ey) / 2), cell("Width", length), cell("Height", 0),
+                 cell("LocPinX", length / 2), cell("LocPinY", 0), cell("Angle", ang), cell("ObjType", "2"),
+                 cell("LineColor", color), cell("LineWeight", c.get("width", 2) / DPI, "PT"),
+                 cell("LinePattern", str(DASH_PATTERN.get(c.get("dash", "solid"), 1))), cell("FillPattern", "0"),
                  cell("BeginArrow", "13" if arrow in ("start", "both") else "0"),
-                 cell("EndArrow", "13" if arrow in ("end", "both") else "0")]
-        rows = ['<Row T="MoveTo" IX="1">%s%s</Row>' % (cell("X", P[0][0] - bx), cell("Y", P[0][1] - by))]
-        rows += ['<Row T="LineTo" IX="%d">%s%s</Row>' % (i + 2, cell("X", x - bx), cell("Y", y - by))
-                 for i, (x, y) in enumerate(P[1:])]
+                 cell("EndArrow", "13" if arrow in ("end", "both") else "0"), cell("TextBkgnd", "#FFFFFF")]
+        rows = ['<Row T="MoveTo" IX="1">%s%s</Row>' % (cell("X", local[0][0]), cell("Y", local[0][1]))]
+        rows += ['<Row T="LineTo" IX="%d">%s%s</Row>' % (i + 2, cell("X", x), cell("Y", y))
+                 for i, (x, y) in enumerate(local[1:])]
         geom = '<Section N="Geometry" IX="0">%s%s</Section>' % (cell("NoFill", "1"), "".join(rows))
-        xml = ('<Shape ID="%d" NameU="Link" Name="Link" Type="Shape" LineStyle="0" FillStyle="0" TextStyle="0">%s%s'
-               '</Shape>' % (self.new_id(), "".join(cells), geom))
+        vid = self.new_id()
+        label = c.get("label", "")
+        text = ('%s%s<Text>%s</Text>' % (self._char(c.get("font", 9), c.get("text_color", "#1a1a1a"), False),
+                                          self._para(1), escape(label))) if label else ""
+        name = "Dynamic connector" if begin_vid else "Line"
+        xml = ('<Shape ID="%d" NameU="%s" Name="%s" Type="Shape" LineStyle="0" FillStyle="0" TextStyle="0">%s%s%s'
+               '</Shape>' % (vid, name, name, "".join(cells), geom, text))
         self.shapes.append((1, xml))
+        if begin_vid and end_vid:
+            self.connects += [(vid, "BeginX", begin_vid), (vid, "EndX", end_vid)]
         # link label at the middle, port labels near each end
         size = c.get("font", 9)
         L = render.path_length(pts)
-        for text, d in ((c.get("label", ""), L / 2), (c.get("src_label", ""), min(22, L * 0.3)),
+        for text, d in ((c.get("src_label", ""), min(22, L * 0.3)),
                         (c.get("dst_label", ""), max(L - 22, L * 0.7))):
             if text:
                 x, y = render.point_along(pts, d)
@@ -176,7 +196,14 @@ class _Page:
     def xml(self):
         body = "".join(x for _, x in sorted(self.shapes, key=lambda t: t[0]))
         return ('<?xml version="1.0" encoding="utf-8" standalone="yes"?>\n'
-                '<PageContents %s><Shapes>%s</Shapes></PageContents>' % (NS, body))
+                '<PageContents %s><Shapes>%s</Shapes>%s</PageContents>' % (NS, body, self._connects()))
+
+    def _connects(self):
+        if not self.connects:
+            return ""
+        return "<Connects>%s</Connects>" % "".join(
+            '<Connect FromSheet="%d" FromCell="%s" FromPart="%d" ToSheet="%d" ToCell="PinX" ToPart="3"/>'
+            % (line, end, 9 if end == "BeginX" else 12, shape) for line, end, shape in self.connects)
 
     def rels(self, first_media):
         rows = "".join('<Relationship Id="rId%d" Type="http://schemas.openxmlformats.org/officeDocument/2006/'
@@ -220,14 +247,17 @@ def export(doc, images, path):
     for p in doc["pages"]:
         vp = _Page(p, images)
         paths = dm.connector_paths(p)
+        vids = {}
         for s in dm.draw_order(p):
             if s["kind"] in NATIVE:
-                vp.add_native(s)
+                vids[s["id"]] = vp.add_native(s)
             else:
-                vp.add_picture(s, _icon_png(s, images))
+                vids[s["id"]] = vp.add_picture(s, _icon_png(s, images))
+        for ln in p.get("lines", []):
+            vp.add_line(ln, [tuple(q) for q in ln["pts"]])
         for c in p["conns"]:
             if c["id"] in paths:
-                vp.add_line(c, paths[c["id"]])
+                vp.add_line(c, paths[c["id"]], vids.get(c["src"]), vids.get(c["dst"]))
         pages.append(vp)
 
     z = zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED)

@@ -19,6 +19,7 @@ import theme
 from stencils import STENCILS, CATEGORIES
 
 APP_NAME = "LinkMap"
+APP_VERSION = "2.0.0"
 AUTHOR = "Nithin Eluvathingal"
 LICENSE_NAME = "MIT License"
 COPYRIGHT_YEAR = "2026"
@@ -34,7 +35,7 @@ SEL = "#1a6fd1"
 UNDO_LIMIT = 80
 CUSTOM = "Custom icons"
 HW_PREFIX = "HW - "             # icon folders made from Cisco product stencils
-HW_GROUP = "Cisco hardware"
+HW_GROUP = "Hardware panels"
 TEXT_INPUTS = (tk.Entry, tk.Text, tk.Spinbox, ttk.Entry, ttk.Spinbox, ttk.Combobox)
 KIND_BY_NAME = {v["name"]: k for k, v in STENCILS.items()}
 
@@ -141,6 +142,10 @@ class App:
         f = tk.Menu(m, tearoff=0)
         f.add_command(label="New", accelerator="Ctrl+N", command=C(self.new_file))
         f.add_command(label="Open...", accelerator="Ctrl+O", command=C(self.open_dialog))
+        imp = tk.Menu(f, tearoff=0)
+        imp.add_command(label="Visio drawing (.vsdx)...", command=C(self.import_visio))
+        imp.add_command(label="Device list / BOQ (Excel or CSV)...", command=C(self.import_devices))
+        f.add_cascade(label="Import", menu=imp)
         f.add_command(label="Save", accelerator="Ctrl+S", command=C(self.save))
         f.add_command(label="Save As...", accelerator="Ctrl+Shift+S", command=C(self.save_as))
         f.add_separator()
@@ -261,7 +266,9 @@ class App:
         g = T.ribbon_group(rib, "File")
         for glyph, text, cmd, tip in ((T.G["new"], "New", self.new_file, "New diagram (Ctrl+N)"),
                                       (T.G["open"], "Open", self.open_dialog, "Open a diagram (Ctrl+O)"),
-                                      (T.G["save"], "Save", self.save, "Save (Ctrl+S)")):
+                                      (T.G["save"], "Save", self.save, "Save (Ctrl+S)"),
+                                      (T.G["download"], "Import", self._import_menu,
+                                       "Build a diagram from a Visio drawing or a device list / BOQ")):
             B(g, glyph, text, C(cmd), tip).pack(side="left", pady=(4, 0))
         g = T.ribbon_group(rib, "Edit")
         for glyph, text, cmd, tip in ((T.G["undo"], "Undo", self.undo, "Undo (Ctrl+Z)"),
@@ -643,7 +650,12 @@ class App:
     def by_id(self):
         d = {s["id"]: s for s in self.page["shapes"]}
         d.update({c["id"]: c for c in self.page["conns"]})
+        d.update({ln["id"]: ln for ln in self.page.get("lines", [])})
         return d
+
+    def sel_lines(self):
+        d = {ln["id"]: ln for ln in self.page.get("lines", [])}
+        return [d[i] for i in self.sel if i in d]
 
     def sel_shapes(self):
         d = {s["id"]: s for s in self.page["shapes"]}
@@ -728,6 +740,9 @@ class App:
         for s in dm.draw_order(self.page):
             b.tags = (s["id"], "cont" if dm.is_container(s) else "shape")
             render.draw_shape(b, s)
+        for ln in self.page.get("lines", []):
+            b.tags = (ln["id"], "conn")
+            render.draw_connector(b, ln, [tuple(q) for q in ln["pts"]])
         for cn in self.page["conns"]:
             if cn["id"] in self.paths:
                 b.tags = (cn["id"], "conn")
@@ -826,6 +841,12 @@ class App:
             for (x, y) in (pts[0], pts[-1]):
                 c.create_oval(x * z - 5, y * z - 5, x * z + 5, y * z + 5, fill="#ffffff", outline=SEL,
                               width=2, tags="overlay")
+        for ln in self.sel_lines():
+            flat = [v * z for q in ln["pts"] for v in q]
+            c.create_line(flat, fill=SEL, width=1, dash=(4, 3), tags="overlay")
+            for (x, y) in (ln["pts"][0], ln["pts"][-1]):
+                c.create_rectangle(x * z - 4, y * z - 4, x * z + 4, y * z + 4, fill="#ffffff", outline=SEL,
+                                   tags="overlay")
         if single:
             for _, (x, y) in self._handles(shapes[0]):
                 c.create_rectangle(x - 4, y - 4, x + 4, y + 4, fill="#ffffff", outline=SEL, width=1.5,
@@ -856,6 +877,9 @@ class App:
             pts = self.paths.get(cn["id"])
             if pts and render.dist_to_polyline(pts, wx, wy) <= tol + cn.get("width", 2) / 2 + 1:
                 return cn
+        for ln in reversed(self.page.get("lines", [])):
+            if render.dist_to_polyline([tuple(q) for q in ln["pts"]], wx, wy) <= tol + ln.get("width", 2) / 2 + 1:
+                return ln
         edge = 8 / self.zoom
         for s in reversed([s for s in order if dm.is_container(s)]):
             x0, y0, x1, y1 = s["x"], s["y"], s["x"] + s["w"], s["y"] + s["h"]
@@ -917,17 +941,18 @@ class App:
                     self.sel.append(iid)
             elif iid not in self.sel:
                 self.sel = [iid]
-            shapes = self.sel_shapes()
-            if iid in self.sel and "kind" in item and shapes:
+            shapes, lines = self.sel_shapes(), self.sel_lines()
+            if iid in self.sel and ("kind" in item or "pts" in item) and (shapes or lines):
                 ids = [s["id"] for s in shapes]
                 for cont in [s for s in shapes if dm.is_container(s)]:
                     for s in self.page["shapes"]:
                         if s["id"] not in ids and self._inside(s, cont):
                             ids.append(s["id"])
                 d = {s["id"]: s for s in self.page["shapes"]}
-                self.drag = {"mode": "move", "ids": ids, "anchor": iid, "start": (wx, wy),
-                             "orig": {i: (d[i]["x"], d[i]["y"]) for i in ids},
-                             "undo": self.snapshot(), "moved": False}
+                self.drag = {"mode": "move", "ids": ids, "anchor": iid if "kind" in item else None,
+                             "start": (wx, wy), "orig": {i: (d[i]["x"], d[i]["y"]) for i in ids},
+                             "lines": {ln["id"]: [list(q) for q in ln["pts"]] for ln in lines},
+                             "loff": (0, 0), "undo": self.snapshot(), "moved": False}
         else:
             if not additive:
                 self.sel = []
@@ -963,12 +988,22 @@ class App:
                 return
             d["moved"] = True
             shapes = {s["id"]: s for s in self.page["shapes"]}
-            a = shapes[d["anchor"]]
-            ax, ay = d["orig"][d["anchor"]]
-            on = self.snap_on.get() and not (e.state & 0x0008)   # Alt disables snapping
-            nx = snap(ax + dx + a["w"] / 2, on) - a["w"] / 2
-            ny = snap(ay + dy + a["h"] / 2, on) - a["h"] / 2
-            ddx, ddy = nx - ax, ny - ay
+            a = shapes.get(d["anchor"])
+            if a is not None:
+                ax, ay = d["orig"][d["anchor"]]
+                on = self.snap_on.get() and not (e.state & 0x0008)   # Alt disables snapping
+                nx = snap(ax + dx + a["w"] / 2, on) - a["w"] / 2
+                ny = snap(ay + dy + a["h"] / 2, on) - a["h"] / 2
+                ddx, ddy = nx - ax, ny - ay
+            else:                                                     # dragging a free line
+                ddx, ddy = dx, dy
+            lines = {ln["id"]: ln for ln in self.page.get("lines", [])}
+            lx, ly = d["loff"]
+            for lid, orig in d["lines"].items():
+                if lid in lines:
+                    lines[lid]["pts"] = [[x + ddx, y + ddy] for x, y in orig]
+                    self.canvas.move(lid, (ddx - lx) * z, (ddy - ly) * z)
+            d["loff"] = (ddx, ddy)
             for i in d["ids"]:
                 s = shapes[i]
                 ox, oy = d["orig"][i]
@@ -979,7 +1014,8 @@ class App:
             self.redraw_conns_for(set(d["ids"]))
             self.restack()
             self.draw_overlay()
-            self.pos_text.set("X %d  Y %d" % (a["x"], a["y"]))
+            if a is not None:
+                self.pos_text.set("X %d  Y %d" % (a["x"], a["y"]))
         elif d["mode"] == "resize":
             self._do_resize(d, wx, wy, bool(e.state & 0x0001))
 
@@ -1046,6 +1082,9 @@ class App:
                 pts = self.paths.get(cn["id"], [])
                 if pts and all(x0 <= x <= x1 and y0 <= y <= y1 for x, y in pts):
                     picked.append(cn["id"])
+            for ln in self.page.get("lines", []):
+                if all(x0 <= x <= x1 and y0 <= y <= y1 for x, y in ln["pts"]):
+                    picked.append(ln["id"])
             self.sel = d["base"] + [i for i in picked if i not in d["base"]]
             self.draw_overlay()
             self.refresh_props()
@@ -1285,9 +1324,15 @@ class App:
             self.prop_icon.configure(text=theme.G["edit"])
             self.prop_title.configure(text="Properties")
             self.prop_hint.configure(text="Details of the selected device or link.")
-            self.empty_text.configure(text="Click a device or link to see its details here." if not self.sel else
-                                      "%d shapes and %d links selected. Select only shapes, or only links, "
-                                      "to edit them together." % (len(shapes), len(conns)))
+            lines = self.sel_lines()
+            if lines and len(lines) == len(self.sel):
+                msg = "%d line%s selected. Drag to move, Delete to remove." % (len(lines), "s" * (len(lines) > 1))
+            elif self.sel:
+                msg = ("%d shapes and %d links selected. Select only shapes, or only links, to edit them "
+                       "together." % (len(shapes), len(conns)))
+            else:
+                msg = "Click a device or link to see its details here."
+            self.empty_text.configure(text=msg)
             self.empty_frame.pack(fill="x")
         self._prop_loaded = self._panel_values()
 
@@ -1729,12 +1774,14 @@ class App:
         alive = {s["id"] for s in self.page["shapes"]}
         self.page["conns"] = [c for c in self.page["conns"]
                               if c["id"] not in gone and c["src"] in alive and c["dst"] in alive]
+        self.page["lines"] = [ln for ln in self.page.get("lines", []) if ln["id"] not in gone]
         self.sel = []
         self.redraw_all()
         self.refresh_props()
 
     def select_all(self):
-        self.sel = [s["id"] for s in self.page["shapes"]] + [c["id"] for c in self.page["conns"]]
+        self.sel = [s["id"] for s in self.page["shapes"]] + [c["id"] for c in self.page["conns"]] + \
+                   [ln["id"] for ln in self.page.get("lines", [])]
         self.draw_overlay()
         self.refresh_props()
 
@@ -1789,13 +1836,15 @@ class App:
         self.refresh_props()
 
     def nudge(self, dx, dy):
-        shapes = self.sel_shapes()
-        if not shapes:
+        shapes, lines = self.sel_shapes(), self.sel_lines()
+        if not shapes and not lines:
             return
         self.push_undo()
         for s in shapes:
             s["x"] += dx
             s["y"] += dy
+        for ln in lines:
+            ln["pts"] = [[x + dx, y + dy] for x, y in ln["pts"]]
         self.redraw_all()
         self.refresh_props()
 
@@ -1961,7 +2010,8 @@ class App:
         self.push_undo()
         src = self.page
         ns, nc = dm.clone_items(self.doc, src["shapes"], src["conns"])
-        p = {"name": src["name"] + " (copy)", "shapes": ns, "conns": nc}
+        nl = [dict(copy.deepcopy(ln), id=dm.next_id(self.doc, "l")) for ln in src.get("lines", [])]
+        p = {"name": src["name"] + " (copy)", "shapes": ns, "conns": nc, "lines": nl}
         self.doc["pages"].insert(self.page_idx + 1, p)
         self.page_idx += 1
         self.sel = []
@@ -2023,6 +2073,62 @@ class App:
         self.update_title()
         self.refresh_props()
 
+    def _import_menu(self):
+        C = self._cmd
+        m = tk.Menu(self.root, tearoff=0)
+        m.add_command(label="Visio drawing (.vsdx)...", command=C(self.import_visio))
+        m.add_command(label="Device list / BOQ (Excel or CSV)...", command=C(self.import_devices))
+        x, y = self.root.winfo_pointerxy()
+        m.tk_popup(x, y)
+
+    def import_visio(self):
+        if not self._confirm_discard():
+            return
+        p = filedialog.askopenfilename(parent=self.root, title="Import a Visio drawing",
+                                       initialdir=self.settings.get("last_dir"),
+                                       filetypes=[("Visio drawings", "*.vsdx"), ("All files", "*.*")])
+        if p:
+            self._import_file(p, "visio", confirmed=True)
+
+    def import_devices(self):
+        if not self._confirm_discard():
+            return
+        p = filedialog.askopenfilename(parent=self.root, title="Import a device list or BOQ",
+                                       initialdir=self.settings.get("last_dir"),
+                                       filetypes=[("Excel or CSV", "*.xlsx *.xlsm *.csv"), ("All files", "*.*")])
+        if p:
+            self._import_file(p, "table", confirmed=True)
+
+    def _import_file(self, p, how, confirmed=False):
+        """Build a new, unsaved diagram from a Visio drawing or a device list / BOQ, then show what happened."""
+        if not confirmed and not self._confirm_discard():
+            return
+        import importers
+        self.settings["last_dir"] = os.path.dirname(p)
+        try:
+            self.root.config(cursor="watch")
+            self.root.update_idletasks()
+            if how == "visio":
+                doc, report = importers.import_vsdx(p)
+            else:
+                auto = messagebox.askyesnocancel(
+                    APP_NAME, "Draw links automatically between the tiers (WAN > routers > firewalls > core > "
+                              "distribution > access > servers > endpoints)?\n\n"
+                              "If the file has a Links sheet (From / To device), those links are used instead.")
+                if auto is None:
+                    return
+                doc, report = importers.import_table(p, auto_links=auto)
+        except Exception as ex:
+            return messagebox.showerror(APP_NAME, "Could not import %s:\n%s" % (os.path.basename(p), ex))
+        finally:
+            self.root.config(cursor="")
+        self._reset(doc, None)
+        self.modified = True
+        self.update_title()
+        self.fit()
+        self.set_status("Imported %s - save it to keep it as a LinkMap diagram." % os.path.basename(p))
+        messagebox.showinfo(APP_NAME, "Imported %s\n\n%s" % (os.path.basename(p), "\n".join("- " + r for r in report)))
+
     def new_file(self):
         if not self._confirm_discard():
             return
@@ -2036,11 +2142,18 @@ class App:
             return
         p = filedialog.askopenfilename(parent=self.root, title="Open diagram",
                                        initialdir=self.settings.get("last_dir"),
-                                       filetypes=[("LinkMap diagrams", "*" + FILE_EXT), ("All files", "*.*")])
+                                       filetypes=[("LinkMap diagrams and Visio drawings", "*%s *.vsdx" % FILE_EXT),
+                                                  ("LinkMap diagrams", "*" + FILE_EXT), ("Visio drawings", "*.vsdx"),
+                                                  ("All files", "*.*")])
         if p:
             self.open_file(p)
 
     def open_file(self, p):
+        ext = os.path.splitext(p)[1].lower()
+        if ext in (".vsdx", ".vsd", ".vsdm"):
+            return self._import_file(p, "visio", confirmed=True)
+        if ext in (".xlsx", ".xlsm", ".csv"):
+            return self._import_file(p, "table", confirmed=True)
         try:
             doc = dm.load(p)
         except Exception as ex:
@@ -2237,6 +2350,8 @@ class App:
         if getattr(self, "_logo", None):
             tk.Label(head, image=self._logo, bg=T.HEADER).pack(side="left", padx=(16, 8), pady=14)
         tk.Label(head, text=APP_NAME, bg=T.HEADER, fg="#ffffff", font=(T.UI_SEMI, 15)).pack(side="left")
+        tk.Label(head, text="Version %s" % APP_VERSION, bg=T.HEADER, fg=T.HEADER_MUTED,
+                 font=(T.UI, 10)).pack(side="left", padx=(10, 0), pady=(4, 0))
         body = tk.Frame(win, bg=T.SURFACE)
         body.pack(fill="both", expand=True, padx=18, pady=14)
         tk.Label(body, text="Visio-style network diagrams: devices, links, ports and IPs, with PNG, SVG, PDF,\n"
@@ -2246,7 +2361,7 @@ class App:
             anchor="w", pady=(10, 0))
         tk.Label(body, text="Released under the %s" % LICENSE_NAME, bg=T.SURFACE, fg=T.MUTED,
                  font=(T.UI, 9)).pack(anchor="w", pady=(0, 8))
-        box = tk.Text(body, width=72, height=14, wrap="word", font=(T.UI, 8), bg=T.BG, fg=T.TEXT, relief="flat",
+        box = tk.Text(body, width=88, height=22, wrap="word", font=(T.UI, 8), bg=T.BG, fg=T.TEXT, relief="flat",
                       highlightthickness=1, highlightbackground=T.BORDER, padx=8, pady=6)
         box.insert("1.0", licence)
         box.configure(state="disabled")

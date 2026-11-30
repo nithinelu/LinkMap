@@ -25,7 +25,13 @@ def new_doc():
 
 
 def new_page(name):
-    return {"name": name, "shapes": [], "conns": []}
+    return {"name": name, "shapes": [], "conns": [], "lines": []}
+
+
+def new_line(doc, pts, color="#2c3e50", width=1.5, dash="solid", arrow="none"):
+    """A free-standing line (not attached to shapes), e.g. from an imported drawing or a legend."""
+    return {"id": next_id(doc, "l"), "pts": [list(p) for p in pts], "color": color, "width": width,
+            "dash": dash, "arrow": arrow}
 
 
 def next_id(doc, prefix):
@@ -86,9 +92,10 @@ def load(path):
     for p in doc["pages"]:
         p.setdefault("shapes", [])
         p.setdefault("conns", [])
+        p.setdefault("lines", [])
         ids = {s["id"] for s in p["shapes"]}
         p["conns"] = [c for c in p["conns"] if c["src"] in ids and c["dst"] in ids]
-        for item in p["shapes"] + p["conns"]:
+        for item in p["shapes"] + p["conns"] + p["lines"]:
             digits = "".join(ch for ch in item["id"] if ch.isdigit())
             max_id = max(max_id, int(digits or 0))
         for s in p["shapes"]:
@@ -139,7 +146,12 @@ def connector_paths(page):
     for c in page["conns"]:
         a, b = by_id.get(c["src"]), by_id.get(c["dst"])
         if a and b:
-            out[c["id"]] = render.route(c, a, b, offs.get(c["id"], 0))
+            fixed = c.get("path")
+            if fixed and c.get("path_at") and all(abs(u - v) < 0.5 for u, v in
+                                                  zip(c["path_at"], (a["x"], a["y"], b["x"], b["y"]))):
+                out[c["id"]] = [tuple(p) for p in fixed]     # imported route, kept until a device moves
+            else:
+                out[c["id"]] = render.route(c, a, b, offs.get(c["id"], 0))
     return out
 
 
@@ -148,7 +160,7 @@ def page_bbox(page, paths=None):
     for s in page["shapes"]:
         x0, y0, x1, y1 = render.shape_bbox(s)
         xs0.append(x0); ys0.append(y0); xs1.append(x1); ys1.append(y1)
-    for pts in (paths or connector_paths(page)).values():
+    for pts in list((paths or connector_paths(page)).values()) + [ln["pts"] for ln in page.get("lines", [])]:
         for x, y in pts:
             xs0.append(x); ys0.append(y); xs1.append(x); ys1.append(y)
     if not xs0:
@@ -161,6 +173,8 @@ def render_page(backend, page, bg="#ffffff"):
     for s in draw_order(page):
         if is_container(s):
             render.draw_shape(backend, s)
+    for ln in page.get("lines", []):
+        render.draw_connector(backend, ln, [tuple(p) for p in ln["pts"]], bg)
     for c in page["conns"]:
         if c["id"] in paths:
             render.draw_connector(backend, c, paths[c["id"]], bg)
