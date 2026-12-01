@@ -19,7 +19,7 @@ import theme
 from stencils import STENCILS, CATEGORIES
 
 APP_NAME = "LinkMap"
-APP_VERSION = "2.0.0"
+APP_VERSION = "1.1"
 AUTHOR = "Nithin Eluvathingal"
 LICENSE_NAME = "MIT License"
 COPYRIGHT_YEAR = "2026"

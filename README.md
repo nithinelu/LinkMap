@@ -1,6 +1,6 @@
 # LinkMap
 
-LinkMap is a Visio-style desktop editor for network diagrams (Python + Tkinter). Version 2.0.0.
+LinkMap is a Visio-style desktop editor for network diagrams (Python + Tkinter). Version 1.1.
 
 ## Start
 - Desktop / Start Menu shortcut **LinkMap**, or `run_app.bat`.
@@ -94,7 +94,7 @@ file works on any PC.
 - Settings: `%APPDATA%\LinkMap\settings.json`
 
 ## Changelog
-### 2.0.0
+### 1.1
 - Renamed to LinkMap, with a new look: ribbon toolbar, card-style properties, page on a desk, zoom slider,
   About window with author and MIT licence.
 - Import: Visio drawings (.vsdx) and device lists / BOQs (Excel or CSV) with automatic tiered layout.
